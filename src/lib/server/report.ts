@@ -2,12 +2,12 @@ import "server-only";
 import { decodeFunctionResult, encodeFunctionData, hexToString, type Hex } from "viem";
 import { CHAIN } from "@/config/brand";
 import { CONTRACTS, LENS_SCRATCH, lensLive } from "@/config/contracts";
-import { ETH_USD_FEED, STOCK_PROOF } from "@/config/dex";
+import { ETH_USD_FEED, STOCK_PROOF, V4_POOL_MANAGER } from "@/config/dex";
 import stockList from "@/data/stock-tokens.json";
 import { FEED_ABI, LENS_ABI } from "@/lib/abi";
 import artifacts from "@/lib/contracts/artifacts.json";
 import { rpc, rpcBatchAnswers } from "@/lib/feeds/rpc";
-import { assemble, buildLines, DEAD, ruleSummary, type Holding, type LensFacts, type Probe, type Raw } from "@/lib/report/rules";
+import { assemble, buildLines, DEAD, isAddr20, marketPools, ruleSummary, type Holding, type LensFacts, type Probe, type Raw } from "@/lib/report/rules";
 import type { FeedEntry, ReadLog, TokenReport } from "@/lib/report/types";
 import { readExplorer, readGecko, readMarket } from "@/lib/server/sources";
 import { cleanTokenText } from "@/lib/report/summaryGuard";
@@ -143,16 +143,19 @@ export async function buildReport(tokenIn: string): Promise<TokenReport> {
     ethUsd = null;
   }
 
-  // Holders asked in the lens call: the token itself, the burn address, the creator, and v2/v3 pool contracts (20-byte ids).
+  // Holders asked in the lens call: the token itself, the burn address, the creator, the 20-byte pools and Pons launchpad curves
+  // from both market lists, and the Uniswap v4 PoolManager when the token has a v4 pool (32-byte pool id).
   const named: { holder: string; label: string }[] = [
     { holder: token, label: "self" },
     { holder: DEAD, label: "dead" },
   ];
   if (explorer.creator) named.push({ holder: explorer.creator, label: "creator" });
-  market.pairs
-    .filter((p) => /^0x[0-9a-f]{40}$/.test(p.pairAddress))
+  const mk = marketPools({ market, gecko });
+  mk.pairs
+    .filter((p) => isAddr20(p.pairAddress))
     .slice(0, 20)
-    .forEach((p, i) => named.push({ holder: p.pairAddress, label: `pool${i}` }));
+    .forEach((p, i) => named.push({ holder: p.pairAddress, label: p.venue === "curve" ? `curve${i}` : `pool${i}` }));
+  if (mk.pairs.some((p) => /^0x[0-9a-f]{64}$/.test(p.pairAddress))) named.push({ holder: V4_POOL_MANAGER, label: "v4pm" });
   const hasCode = Boolean(code && code !== "0x");
   const lens = hasCode
     ? await timed(log, "Robinhood Chain RPC", lensLive() ? "FluvLens.inspect (deployed lens)" : "FluvLens.inspect (lens code in a state-override eth_call)", () => callLens(token, named.map((n) => n.holder), blockHex), (v) => v.out !== null, (v) => v.note)

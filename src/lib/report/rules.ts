@@ -1,5 +1,6 @@
 import { type Hex } from "viem";
 import { CHAIN, explorerAddress, explorerToken } from "@/config/brand";
+import { PONS_CURVE_DEX, PONS_MIGRATED_DEX, V4_POOL_MANAGER } from "@/config/dex";
 import { foundSelectors, type Capability } from "./selectors";
 import { leafOf, merkleRoot, textHash } from "./merkle";
 import { REPORT_SCHEMA, type Line, type LineStatus, type ReadLog, type SectionId, type Summary, type TokenReport } from "./types";
@@ -16,7 +17,7 @@ export const THRESHOLDS = {
   newPoolHours: 72,
   /** Owner wallet holding more than this share of supply fires R8. */
   ownerShare: 0.05,
-  /** Top-10 explorer holders (pools and burn address excluded) above this share fires R9. */
+  /** Top-10 explorer holders (pools, launchpad curves, the v4 PoolManager and burn address excluded) above this share fires R9. */
   topTenShare: 0.5,
   /** Chainlink ETH/USD older than this is shown as stale. */
   feedStaleSec: 6 * 3600,
@@ -57,6 +58,25 @@ export type Pair = {
   sells24: number | null;
   createdAt: number | null; // ms
   fdv: number | null;
+  /** Which API listed this pool (DexScreener first; GeckoTerminal adds the pools DexScreener does not list). */
+  source?: "dexscreener" | "geckoterminal";
+  /** "curve" = the Pons launchpad bonding curve (before migration), "pool" = a DEX pool. */
+  venue?: "pool" | "curve";
+};
+
+/** One GeckoTerminal pool row (address is 20 bytes for v2/v3/curves, 32 bytes for a v4 pool id). */
+export type GeckoPool = {
+  address: string;
+  dexId: string;
+  name: string;
+  baseIsToken: boolean;
+  reserveUsd: number | null;
+  priceUsd: number | null;
+  volume24: number | null;
+  buys24: number | null;
+  sells24: number | null;
+  createdAt: number | null; // ms
+  fdv: number | null;
 };
 
 export type Raw = {
@@ -75,7 +95,7 @@ export type Raw = {
   stock: { vetted: boolean; codehashMatch: boolean; beaconMatch: boolean; listedSymbol: string | null };
   ethUsd: { price: number; updatedAt: number; feed: string } | null;
   market: { ok: boolean; readAt: number; apiUrl: string; error?: string; pairs: Pair[]; quotePairs: number };
-  gecko: { ok: boolean; readAt: number; url: string; error?: string; pools: number | null; topReserveUsd: number | null };
+  gecko: { ok: boolean; readAt: number; url: string; error?: string; pools: number | null; topReserveUsd: number | null; list: GeckoPool[] };
   explorer: {
     ok: boolean;
     readAt: number;
@@ -149,6 +169,47 @@ export function notCheckedReason(why: string, condition: string, detail?: string
   const lead = /^[A-Z][a-z]/.test(w) ? w[0].toLowerCase() + w.slice(1) : w;
   const d = detail?.trim() ? ` ${detail.trim().replace(/([^.])$/, "$1.")}` : "";
   return `Not checked: ${lead}.${d} ${clearReason(condition)}`;
+}
+
+const quoteOf = (name: string) => name.split(" / ")[1]?.trim().split(" ")[0] || "?";
+export const isAddr20 = (a: string) => /^0x[0-9a-f]{40}$/.test(a);
+
+/**
+ * The token's own (base-side) pools from both market sources: every DexScreener pair, plus the GeckoTerminal pools DexScreener
+ * does not list (a Pons launchpad curve before migration is one). Same address = same pool, DexScreener's row is kept.
+ * `usable` is false only when neither source answered.
+ */
+export function marketPools(r: Pick<Raw, "market" | "gecko">): { pairs: Pair[]; geckoOnly: number; usable: boolean; migrated: boolean } {
+  const gt = r.gecko.ok ? r.gecko.list.filter((g) => g.baseIsToken) : [];
+  const venueOf = (addr: string) => (gt.some((g) => g.address === addr && g.dexId === PONS_CURVE_DEX) ? "curve" : "pool");
+  const ds: Pair[] = r.market.ok ? r.market.pairs.map((p) => ({ ...p, source: "dexscreener", venue: venueOf(p.pairAddress) })) : [];
+  const seen = new Set(ds.map((p) => p.pairAddress));
+  const extra: Pair[] = gt
+    .filter((g) => !seen.has(g.address))
+    .map((g) => ({
+      pairAddress: g.address,
+      dexId: g.dexId,
+      labels: [],
+      url: `https://www.geckoterminal.com/robinhood/pools/${g.address}`,
+      quoteSymbol: quoteOf(g.name),
+      priceUsd: g.priceUsd,
+      liquidityUsd: g.reserveUsd,
+      volume24: g.volume24,
+      buys24: g.buys24,
+      sells24: g.sells24,
+      createdAt: g.createdAt,
+      fdv: g.fdv,
+      source: "geckoterminal",
+      venue: g.dexId === PONS_CURVE_DEX ? "curve" : "pool",
+    }));
+  return { pairs: [...ds, ...extra], geckoOnly: extra.length, usable: r.market.ok || r.gecko.ok, migrated: gt.some((g) => g.dexId === PONS_MIGRATED_DEX) };
+}
+
+/** Plain name of a pool's venue for the report. */
+export function venueName(p: Pair): string {
+  if (p.venue === "curve") return "Pons launchpad curve";
+  if (p.dexId === PONS_MIGRATED_DEX) return "Pons pool (Uniswap v4)";
+  return `${p.source === "geckoterminal" ? p.dexId.replace(/-robinhood$/, "") : p.dexId}${p.labels.length ? ` ${p.labels.join("/")}` : ""}`;
 }
 
 export function buildLines(r: Raw): Line[] {
@@ -230,14 +291,42 @@ export function buildLines(r: Raw): Line[] {
   }
 
   // ---------------------------------------------------------------- market
-  const pairs = r.market.pairs;
-  const mSrc = { label: "DexScreener API", url: r.market.apiUrl };
-  if (!r.market.ok) {
-    push(1, "market.pools", "Pools", "Not available", "na", mSrc, r.market.readAt, { reason: r.market.error ?? "The market API did not answer." });
+  // Pools come from DexScreener and GeckoTerminal together (marketPools). Each line names the source(s) its pools came from.
+  const mk = marketPools(r);
+  const pairs = mk.pairs;
+  const dsSrc = { label: "DexScreener API", url: r.market.apiUrl };
+  const gtSrc = { label: "GeckoTerminal API", url: r.gecko.url };
+  const fromDs = pairs.some((p) => p.source === "dexscreener") || (!pairs.length && r.market.ok);
+  const fromGt = pairs.some((p) => p.source === "geckoterminal") || (!pairs.length && !r.market.ok && r.gecko.ok);
+  const mSrc = fromDs && fromGt ? { label: "DexScreener API + GeckoTerminal API", url: r.market.apiUrl } : fromGt ? gtSrc : dsSrc;
+  const mAt = fromDs && fromGt ? Math.max(r.market.readAt, r.gecko.readAt) : fromGt ? r.gecko.readAt : r.market.readAt;
+  const pairSrc = (p: Pair) => ({ label: p.source === "geckoterminal" ? "GeckoTerminal API" : "DexScreener API", url: p.url });
+  const pairAt = (p: Pair) => (p.source === "geckoterminal" ? r.gecko.readAt : r.market.readAt);
+  const curves = pairs.filter((p) => p.venue === "curve");
+  const onlyCurves = pairs.length > 0 && curves.length === pairs.length;
+  if (!mk.usable) {
+    push(1, "market.pools", "Pools", "Not available", "na", dsSrc, r.market.readAt, { reason: [r.market.error, r.gecko.error].filter(Boolean).join(" ") || "The market APIs did not answer." });
   } else {
-    push(1, "market.pools", "Pools with this token as base", String(pairs.length), pairs.length || r.market.quotePairs ? "ok" : "flag", mSrc, r.market.readAt, {
-      reason: `${r.market.quotePairs} more pool(s) use it as the quote side; their prices are of other tokens and are not used here.`,
-    });
+    const notes = [
+      r.market.ok ? `${r.market.quotePairs} more pool(s) use it as the quote side; their prices are of other tokens and are not used here.` : `DexScreener did not answer (${r.market.error ?? "no answer"}); GeckoTerminal's list is used alone.`,
+      mk.geckoOnly ? `${mk.geckoOnly} of them listed by GeckoTerminal only (DexScreener does not list ${mk.geckoOnly === 1 ? "it" : "them"}).` : "",
+    ];
+    push(1, "market.pools", "Pools with this token as base", String(pairs.length), pairs.length || r.market.quotePairs ? "ok" : "flag", mSrc, mAt, { reason: notes.filter(Boolean).join(" ") });
+    if (curves.length) {
+      const c = curves[0];
+      const reserve = curves.reduce((s, p) => s + (p.liquidityUsd ?? 0), 0);
+      push(1, "market.launchpad", "Pons launchpad", mk.migrated ? "Migrated from the Pons launchpad curve to a DEX pool" : `Pons launchpad curve, not yet migrated to a DEX pool · reserve ${usd(reserve)}`, mk.migrated ? "ok" : "note", pairSrc(c), pairAt(c), {
+        href: isAddr20(c.pairAddress) ? explorerAddress(c.pairAddress) : undefined,
+        reason: mk.migrated
+          ? `GeckoTerminal lists the curve ${c.pairAddress} and a Pons pool after migration.`
+          : `Trades go through the launchpad's bonding curve ${c.pairAddress}, which holds the unsold supply. The token moves to a DEX pool when the curve reaches its target.`,
+      });
+    } else if (mk.migrated) {
+      const m = pairs.find((p) => p.dexId === PONS_MIGRATED_DEX);
+      push(1, "market.launchpad", "Pons launchpad", "Migrated from the Pons launchpad curve to a DEX pool", "ok", gtSrc, r.gecko.readAt, {
+        reason: `GeckoTerminal lists a Pons pool after migration${m ? ` (${m.pairAddress})` : ""}; the curve itself is not in its first page of pools.`,
+      });
+    }
     if (pairs.length) {
       const top = [...pairs].sort((a, b) => (b.liquidityUsd ?? 0) - (a.liquidityUsd ?? 0))[0];
       const liq = pairs.reduce((s, p) => s + (p.liquidityUsd ?? 0), 0);
@@ -245,19 +334,20 @@ export function buildLines(r: Raw): Line[] {
       const buys = pairs.reduce((s, p) => s + (p.buys24 ?? 0), 0);
       const sells = pairs.reduce((s, p) => s + (p.sells24 ?? 0), 0);
       const oldest = pairs.map((p) => p.createdAt).filter((x): x is number => x != null).sort((a, b) => a - b)[0] ?? null;
-      push(1, "market.priceUsd", "Price (largest pool)", top.priceUsd != null ? usd(top.priceUsd) : "Not reported", top.priceUsd != null ? "ok" : "na", { label: "DexScreener API", url: top.url }, r.market.readAt, { href: top.url });
-      push(1, "market.liquidityUsd", "Liquidity, all base pools", usd(liq), "ok", mSrc, r.market.readAt, { reason: "DexScreener's figure: both sides of each pool in USD." });
-      push(1, "market.volume24", "Volume, 24 h", usd(vol), "ok", mSrc, r.market.readAt);
-      push(1, "market.txns24", "Trades, 24 h", `${buys.toLocaleString("en-US")} buys / ${sells.toLocaleString("en-US")} sells`, "ok", mSrc, r.market.readAt);
-      push(1, "market.topPool", "Largest pool", `${top.dexId}${top.labels.length ? ` ${top.labels.join("/")}` : ""} · ${r.lens?.symbol ?? "token"}/${top.quoteSymbol}`, "ok", { label: "DexScreener API", url: top.url }, r.market.readAt, { href: top.url });
-      if (top.fdv != null) push(1, "market.fdv", "Fully diluted value (reported)", usd(top.fdv), "ok", { label: "DexScreener API", url: top.url }, r.market.readAt);
+      const liqWhy = fromDs && fromGt ? "Each pool's figure from the source that listed it (DexScreener liquidity, GeckoTerminal reserve): both sides of the pool in USD." : fromGt ? "GeckoTerminal's reserve figure: both sides of each pool in USD." : "DexScreener's figure: both sides of each pool in USD.";
+      push(1, "market.priceUsd", "Price (largest pool)", top.priceUsd != null ? usd(top.priceUsd) : "Not reported", top.priceUsd != null ? "ok" : "na", pairSrc(top), pairAt(top), { href: top.url });
+      push(1, "market.liquidityUsd", onlyCurves ? "Reserve in the launchpad curve" : "Liquidity, all base pools", usd(liq), "ok", mSrc, mAt, { reason: liqWhy });
+      push(1, "market.volume24", "Volume, 24 h", usd(vol), "ok", mSrc, mAt);
+      push(1, "market.txns24", "Trades, 24 h", `${buys.toLocaleString("en-US")} buys / ${sells.toLocaleString("en-US")} sells`, "ok", mSrc, mAt);
+      push(1, "market.topPool", "Largest pool", `${venueName(top)} · ${r.lens?.symbol ?? "token"}/${top.quoteSymbol}`, "ok", pairSrc(top), pairAt(top), { href: top.url });
+      if (top.fdv != null) push(1, "market.fdv", "Fully diluted value (reported)", usd(top.fdv), "ok", pairSrc(top), pairAt(top));
       if (oldest) {
-        const hours = (r.market.readAt * 1000 - oldest) / 3_600_000;
-        push(1, "market.age", "Oldest pool created", new Date(oldest).toISOString().slice(0, 16).replace("T", " ") + " UTC", "ok", mSrc, r.market.readAt, { reason: `${hours < 48 ? `${hours.toFixed(1)} hours` : `${(hours / 24).toFixed(1)} days`} before this check.` });
+        const hours = (mAt * 1000 - oldest) / 3_600_000;
+        push(1, "market.age", "Oldest pool created", new Date(oldest).toISOString().slice(0, 16).replace("T", " ") + " UTC", "ok", mSrc, mAt, { reason: `${hours < 48 ? `${hours.toFixed(1)} hours` : `${(hours / 24).toFixed(1)} days`} before this check.` });
       }
     }
   }
-  const gSrc = { label: "GeckoTerminal API", url: r.gecko.url };
+  const gSrc = gtSrc;
   if (r.gecko.ok) push(1, "market.secondSource", "Second source: pools that include it", `${r.gecko.pools ?? 0}${r.gecko.topReserveUsd != null ? ` · largest reserve ${usd(r.gecko.topReserveUsd)}` : ""}`, "ok", gSrc, r.gecko.readAt);
   else push(1, "market.secondSource", "Second source", "Not available", "na", gSrc, r.gecko.readAt, { reason: r.gecko.error ?? "No answer." });
   if (r.ethUsd) {
@@ -266,13 +356,23 @@ export function buildLines(r: Raw): Line[] {
   }
 
   // ---------------------------------------------------------------- holders (on-chain balances of known addresses)
+  // Labels from report.ts: pool<i> = a v2/v3-style pool, curve<i> = the Pons launchpad curve, v4pm = the Uniswap v4 PoolManager.
+  const isPoolLike = (label: string) => label.startsWith("pool") || label.startsWith("curve") || label === "v4pm";
   const pools = r.holdings.filter((h) => h.label.startsWith("pool"));
   const poolHeld = pools.reduce((s, h) => s + (h.ok ? h.balance : 0n), 0n);
   if (pools.length) {
     const s = share(poolHeld, supply);
-    push(3, "holders.pools", "Held by v2/v3 pool contracts", `${units(poolHeld, dec, 2)}${s != null ? ` (${pct(s)} of supply)` : ""}`, "ok", SRC.lens(r.lensMode), t, { reason: `balanceOf for ${pools.length} pool address(es) from the market list, read at block ${r.block}. Uniswap v4 pools sit in one shared contract and are not counted here.` });
+    push(3, "holders.pools", "Held by v2/v3 pool contracts", `${units(poolHeld, dec, 2)}${s != null ? ` (${pct(s)} of supply)` : ""}`, "ok", SRC.lens(r.lensMode), t, { reason: `balanceOf for ${pools.length} pool address(es) from the market lists, read at block ${r.block}. Uniswap v4 pools are counted in the PoolManager line when the token has any.` });
   }
-  for (const h of r.holdings.filter((x) => !x.label.startsWith("pool"))) {
+  for (const h of r.holdings.filter((x) => x.label.startsWith("curve") || x.label === "v4pm")) {
+    const s = share(h.balance, supply);
+    const curve = h.label.startsWith("curve");
+    push(3, curve ? `holders.${h.label}` : "holders.v4PoolManager", curve ? "Held by the Pons launchpad curve" : "Held by the Uniswap v4 PoolManager (all v4 pools)", h.ok ? `${units(h.balance, dec, 2)}${s != null ? ` (${pct(s)})` : ""}` : "balanceOf failed", h.ok ? "ok" : "na", SRC.lens(r.lensMode), t, {
+      href: explorerAddress(h.holder),
+      reason: curve ? "The launchpad contract that sells the token on its bonding curve: unsold supply, not a wallet." : "One shared contract holds the tokens of every Uniswap v4 pool (Pons pools after migration too): pool liquidity, not a wallet.",
+    });
+  }
+  for (const h of r.holdings.filter((x) => !isPoolLike(x.label))) {
     const s = share(h.balance, supply);
     push(3, `holders.${h.label}`, h.label === "self" ? "Held by the token contract itself" : h.label === "dead" ? "Sent to 0x…dEaD" : h.label === "creator" ? "Held by the creator" : h.label, h.ok ? `${units(h.balance, dec, 2)}${s != null ? ` (${pct(s)})` : ""}` : "balanceOf failed", h.ok ? "ok" : "na", SRC.lens(r.lensMode), t, { href: explorerAddress(h.holder) });
   }
@@ -284,11 +384,27 @@ export function buildLines(r: Raw): Line[] {
   let topShare: number | null = null;
   if (r.explorer.ok) {
     push(3, "holders.count", "Holder count", r.explorer.holdersCount != null ? r.explorer.holdersCount.toLocaleString("en-US") : "Not reported", r.explorer.holdersCount != null ? "ok" : "na", { label: r.explorer.label, url: explorerToken(r.token) }, r.explorer.readAt);
-    const poolSet = new Set(pools.map((p) => p.holder.toLowerCase()));
-    const top = r.explorer.top.filter((h) => !poolSet.has(h.address) && h.address !== DEAD && h.address !== ZERO).slice(0, 10);
+    // Excluded: every pool, launchpad curve and the v4 PoolManager named in the lens call, plus 20-byte pool addresses from the market lists.
+    const poolSet = new Set([...r.holdings.filter((h) => isPoolLike(h.label)).map((h) => h.holder.toLowerCase()), ...pairs.map((p) => p.pairAddress).filter(isAddr20), V4_POOL_MANAGER]);
+    const burn = (a: string) => a === DEAD || a === ZERO;
+    const top = r.explorer.top.filter((h) => !poolSet.has(h.address) && !burn(h.address)).slice(0, 10);
+    const rawTop = r.explorer.top.filter((h) => !burn(h.address)).slice(0, 10);
     const sum = top.reduce((s, h) => s + h.value, 0n);
     topShare = share(sum, supply);
-    push(3, "holders.top10", "Top 10 holders (pools and burn excluded)", topShare != null ? pct(topShare) : "Not computable", topShare != null ? "ok" : "na", { label: r.explorer.label, url: explorerToken(r.token) }, r.explorer.readAt, { reason: "The explorer's current list, not pinned to the report block; contracts in it may be lockers, bridges or exchanges." });
+    const rawShare = share(rawTop.reduce((s, h) => s + h.value, 0n), supply);
+    const dropped = r.explorer.top.filter((h) => poolSet.has(h.address));
+    const named = dropped.map((h) => {
+      const hl = r.holdings.find((x) => x.holder.toLowerCase() === h.address);
+      const what = hl?.label.startsWith("curve") || pairs.some((p) => p.venue === "curve" && p.pairAddress === h.address) ? "Pons launchpad curve" : hl?.label === "v4pm" || h.address === V4_POOL_MANAGER ? "Uniswap v4 PoolManager" : "pool";
+      return `${what} ${h.address}`;
+    });
+    push(3, "holders.top10", "Top 10 holders (pools, launchpad curve and burn excluded)", topShare != null ? pct(topShare) : "Not computable", topShare != null ? "ok" : "na", { label: r.explorer.label, url: explorerToken(r.token) }, r.explorer.readAt, {
+      reason: [
+        "The explorer's current list, not pinned to the report block; contracts in it may be lockers, bridges or exchanges.",
+        named.length ? `Excluded from the list: ${named.join(", ")}.` : "",
+        named.length && rawShare != null ? `Without excluding them the top 10 hold ${pct(rawShare)}.` : "",
+      ].filter(Boolean).join(" "),
+    });
   } else {
     push(3, "holders.top10", "Top holders and holder count", "Not available", "na", { label: r.explorer.label, url: explorerToken(r.token) }, r.explorer.readAt, { reason: r.explorer.reason });
   }
@@ -306,20 +422,24 @@ export function buildLines(r: Raw): Line[] {
   R("R3", "Mint function present", caps.includes("mint"), caps.includes("mint") ? "Yes (bytecode)" : "Not found", "A mint function is present: someone could create new supply. The scan does not show who may call it.", SRC.rpc("eth_getCode"), t);
   R("R4", "Transfers can be paused or blocked", f ? caps.includes("pause") || caps.includes("blocklist") || boolOf(f.paused) !== null : null, [caps.includes("pause") || (f && boolOf(f.paused) !== null) ? "pause" : null, caps.includes("blocklist") ? "blocklist" : null].filter(Boolean).join(" + ") || "Not found", "Pause or blocklist functions (or a paused() read) are present: a privileged address could stop transfers for everyone or for chosen addresses.", SRC.rpc("eth_getCode"), t, true, "the token reads did not answer");
   R("R5", "Fees or limits can be changed", caps.includes("fees") || caps.includes("limits") || caps.includes("trading-switch"), caps.filter((c) => c === "fees" || c === "limits" || c === "trading-switch").map((c) => CAP_TEXT[c]).join(", ") || "Not found", "Functions that set taxes, max transaction/wallet sizes or a trading switch were found.", SRC.rpc("eth_getCode"), t);
-  if (r.market.ok) {
+  const r6When = `No pool at all, or less than ${usd(THRESHOLDS.thinLiquidityUsd)} across its pools: a small trade moves the price a lot.`;
+  const r7When = `The oldest pool is younger than ${THRESHOLDS.newPoolHours} hours: there is little history to look at.`;
+  if (mk.usable) {
     const liq = pairs.reduce((s, p) => s + (p.liquidityUsd ?? 0), 0);
-    if (pairs.length === 0 && r.market.quotePairs > 0)
-      R("R6", "Thin or no liquidity", true, `Only quote-side pools (${r.market.quotePairs})`, "It appears only as the quote side of other tokens' pools (as a stablecoin or ETH usually does), so its own liquidity is not measured here.", mSrc, r.market.readAt, true);
-    else R("R6", "Thin or no liquidity", pairs.length === 0 || liq < THRESHOLDS.thinLiquidityUsd, pairs.length === 0 ? "No pool found" : usd(liq), `No pool at all, or less than ${usd(THRESHOLDS.thinLiquidityUsd)} across its pools: a small trade moves the price a lot.`, mSrc, r.market.readAt);
+    const quotePairs = r.market.ok ? r.market.quotePairs : 0;
+    if (pairs.length === 0 && quotePairs > 0)
+      R("R6", "Thin or no liquidity", true, `Only quote-side pools (${quotePairs})`, "It appears only as the quote side of other tokens' pools (as a stablecoin or ETH usually does), so its own liquidity is not measured here.", mSrc, mAt, true);
+    else R("R6", "Thin or no liquidity", pairs.length === 0 || liq < THRESHOLDS.thinLiquidityUsd, pairs.length === 0 ? "No pool found" : `${usd(liq)}${onlyCurves ? " (Pons launchpad curve only)" : ""}`, r6When, mSrc, mAt);
     const oldest = pairs.map((p) => p.createdAt).filter((x): x is number => x != null).sort((a, b) => a - b)[0] ?? null;
-    R("R7", "New market", oldest ? (r.market.readAt * 1000 - oldest) / 3_600_000 < THRESHOLDS.newPoolHours : null, oldest ? ageText((r.market.readAt * 1000 - oldest) / 3_600_000) : "—", `The oldest pool is younger than ${THRESHOLDS.newPoolHours} hours: there is little history to look at.`, mSrc, r.market.readAt, true, pairs.length === 0 ? "no pool has this token as its base side, so there is no pool age to read" : "the market source gave no creation time for its pools");
+    R("R7", "New market", oldest ? (mAt * 1000 - oldest) / 3_600_000 < THRESHOLDS.newPoolHours : null, oldest ? `${ageText((mAt * 1000 - oldest) / 3_600_000)}${onlyCurves ? " (launchpad curve)" : ""}` : "—", r7When, mSrc, mAt, true, pairs.length === 0 ? "neither market source lists a pool with this token as its base side, so there is no pool age to read" : "the market sources gave no creation time for its pools");
   } else {
-    const why = "the market source did not answer";
-    R("R6", "Thin or no liquidity", null, "", `No pool at all, or less than ${usd(THRESHOLDS.thinLiquidityUsd)} across its pools: a small trade moves the price a lot.`, mSrc, r.market.readAt, false, why, r.market.error);
-    R("R7", "New market", null, "", `The oldest pool is younger than ${THRESHOLDS.newPoolHours} hours: there is little history to look at.`, mSrc, r.market.readAt, true, why, r.market.error);
+    const why = "neither market source answered";
+    const detail = [r.market.error, r.gecko.error].filter(Boolean).join(" ");
+    R("R6", "Thin or no liquidity", null, "", r6When, dsSrc, r.market.readAt, false, why, detail);
+    R("R7", "New market", null, "", r7When, dsSrc, r.market.readAt, true, why, detail);
   }
   R("R8", "Owner holds a large share", ownerShare === null ? (owner && owner !== ZERO ? null : false) : ownerShare > THRESHOLDS.ownerShare, ownerShare != null ? pct(ownerShare) : "No owner wallet", `The owner() address holds more than ${pct(THRESHOLDS.ownerShare)} of supply.`, SRC.lens(r.lensMode), t, false, "the owner's balance or the total supply could not be read");
-  R("R9", "Supply concentrated in a few wallets", r.explorer.ok ? (topShare === null ? null : topShare > THRESHOLDS.topTenShare) : null, topShare != null ? pct(topShare) : "", `The top 10 holders (pools and burn excluded) hold more than ${pct(THRESHOLDS.topTenShare)}.`, { label: r.explorer.label, url: explorerToken(r.token) }, r.explorer.readAt, false, r.explorer.ok ? "the share of the top holders could not be computed" : "the explorer did not answer", r.explorer.ok ? undefined : r.explorer.reason);
+  R("R9", "Supply concentrated in a few wallets", r.explorer.ok ? (topShare === null ? null : topShare > THRESHOLDS.topTenShare) : null, topShare != null ? pct(topShare) : "", `The top 10 holders (pools, launchpad curve and burn excluded) hold more than ${pct(THRESHOLDS.topTenShare)}.`, { label: r.explorer.label, url: explorerToken(r.token) }, r.explorer.readAt, false, r.explorer.ok ? "the share of the top holders could not be computed" : "the explorer did not answer", r.explorer.ok ? undefined : r.explorer.reason);
   R("R10", "Token reads missing or odd", f ? !f.symbol || f.decimals == null || supply == null || supply === 0n : null, f ? [!f.symbol && "no symbol", f.decimals == null && "no decimals", supply == null && "no totalSupply", supply === 0n && "zero supply"].filter(Boolean).join(", ") || "All present" : "", "Standard ERC-20 reads failed or the supply is zero: wallets and pools may not handle it.", SRC.lens(r.lensMode), t, false, "the token reads did not answer");
   R("R11", "Source code not verified", r.explorer.ok ? r.explorer.verified === false : null, r.explorer.verified === false ? "Not verified" : "Verified", "The explorer reports the source as not verified: nobody can read what the code does without decompiling it.", { label: r.explorer.label, url: explorerAddress(r.token) }, r.explorer.readAt, true, "the explorer did not answer", r.explorer.reason);
   if (r.stock.vetted && r.stock.codehashMatch && r.stock.beaconMatch)

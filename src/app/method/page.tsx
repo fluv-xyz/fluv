@@ -21,10 +21,10 @@ const RULES: [string, string, string][] = [
   ["R3", "Mint function present", "mint(address,uint256) or mint(uint256) found in the bytecode (or the implementation's). Flag."],
   ["R4", "Transfers can be paused or blocked", "pause/unpause, paused(), or a blocklist function found. Note."],
   ["R5", "Fees or limits can be changed", "Fee, max-transaction/max-wallet or trading-switch setters found. Flag."],
-  ["R6", "Thin or no liquidity", `No pool, or under ${usd(THRESHOLDS.thinLiquidityUsd)} across base-side pools. Only quote-side pools (a stablecoin, ETH) is a note.`],
+  ["R6", "Thin or no liquidity", `No pool, or under ${usd(THRESHOLDS.thinLiquidityUsd)} across base-side pools (both market sources; a Pons launchpad curve counts with its reserve). Only quote-side pools (a stablecoin, ETH) is a note.`],
   ["R7", "New market", `Oldest pool younger than ${THRESHOLDS.newPoolHours} hours. Note.`],
   ["R8", "Owner holds a large share", `owner() wallet holds more than ${THRESHOLDS.ownerShare * 100}% of supply. Flag.`],
-  ["R9", "Supply concentrated", `Explorer top 10 (pools, burn address excluded) above ${THRESHOLDS.topTenShare * 100}%. Flag. Needs the explorer API.`],
+  ["R9", "Supply concentrated", `Explorer top 10 (pools, Pons launchpad curves, the v4 PoolManager and the burn address excluded) above ${THRESHOLDS.topTenShare * 100}%. Flag. Needs the explorer API.`],
   ["R10", "Token reads missing or odd", "No symbol, no decimals, no totalSupply, or zero supply. Flag."],
   ["R11", "Source not verified", "The explorer reports no verified source. Note. Needs the explorer API."],
   ["R12", "Issuer controls (stock token)", "Only for proven Robinhood stock tokens: the issuer can block, burn and pause by design. Note."],
@@ -64,15 +64,17 @@ export default function MethodPage() {
           <h2 className="disp h-md text-white">3. Market lines</h2>
           <p>
             DexScreener&apos;s public API lists pools for the token on {CHAIN.name}. Only pools where the token is the <em>base</em> side are used for price, liquidity, volume and trades; pools where it is the quote side carry another
-            token&apos;s price and are only counted. The API lists up to 30 pools. GeckoTerminal&apos;s pool list is the second source. ETH/USD comes from the Chainlink feed on chain. Uniswap v4 pools live inside one shared contract, so their
-            balances are not counted in the pool-held line.
+            token&apos;s price and are only counted. The API lists up to 30 pools. GeckoTerminal&apos;s pool list is the second source: its base-side pools that DexScreener does not list are added (same
+            address counted once), and every market line names the source its pools came from. A token still on the Pons launchpad trades on its bonding curve, which DexScreener does not list; GeckoTerminal does, so the report shows
+            &quot;Pons launchpad curve, not yet migrated to a DEX pool&quot; with the curve&apos;s reserve. ETH/USD comes from the Chainlink feed on chain. Uniswap v4 pools live inside one shared contract (the PoolManager), so their
+            balances are shown in one PoolManager line.
           </p>
         </section>
         <section id="holders" className="grid grid-cols-1 gap-4">
           <h2 className="disp h-md text-white">4. Holders</h2>
           <p>
-            Without an indexer, the chain answers balance questions only for addresses you name. Fluv names the v2/v3 pools, the owner, the creator (from the explorer), the token contract itself and the burn address, all in the lens call.
-            The explorer&apos;s holder count and top-10 list are added when its API answers (server key optional: BLOCKSCOUT_API_KEY); they are the explorer&apos;s current view, not pinned to the report block.
+            Without an indexer, the chain answers balance questions only for addresses you name. Fluv names the v2/v3 pools, the Pons launchpad curve, the Uniswap v4 PoolManager (when the token has a v4 pool), the owner, the creator (from the explorer), the token contract itself and the burn address, all in the lens call.
+            The explorer&apos;s holder count and top-10 list are added when its API answers (server key optional: BLOCKSCOUT_API_KEY); they are the explorer&apos;s current view, not pinned to the report block. The top-10 share leaves out the pools, curves and PoolManager named above and the burn address, and its line lists what was left out and the share with them included.
           </p>
         </section>
         <section id="risk" className="grid grid-cols-1 gap-4">

@@ -25,3 +25,14 @@ export const STOCK_PROOF = {
   beacon: "0xe10b6f6b275de231345c20d14ab812db62151b00",
   beaconSlot: "0xa3f0ad74e5423aebfd80d3ef4346578335a9a72aeaee59ff6cb3582b35133d50",
 } as const;
+
+/** Uniswap v4 PoolManager on Robinhood Chain: every v4 pool (Pons pools after migration too) keeps its tokens in this one
+ *  contract. Read 28 Nov 2026: 24,009 bytes of code, protocolFeeController() answers; it holds the v4 pool balances of
+ *  HEY and OPTRA (both migrated from the Pons launchpad). Named as a holder so it is not counted as a wallet. */
+export const V4_POOL_MANAGER = "0x8366a39cc670b4001a1121b8f6a443a643e40951";
+
+/** GeckoTerminal venue ids of the Pons launchpad. "pons-v2" is the bonding curve before migration (the FLUV curve
+ *  0x3ea0…1165 held 82% of supply on 28 Nov; the OPTRA curve 0x1831…9af7 holds 0 after its migration); "pons-v2-dex" is
+ *  the v4 pool a token moves to when it migrates. */
+export const PONS_CURVE_DEX = "pons-v2";
+export const PONS_MIGRATED_DEX = "pons-v2-dex";

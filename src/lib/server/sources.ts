@@ -87,14 +87,50 @@ export async function readMarket(token: string): Promise<Raw["market"]> {
   return { ok: true, readAt, apiUrl, pairs, quotePairs: mine.length - base.length };
 }
 
+type GtPool = {
+  attributes?: {
+    address?: string;
+    name?: string;
+    reserve_in_usd?: string;
+    base_token_price_usd?: string;
+    pool_created_at?: string;
+    fdv_usd?: string;
+    volume_usd?: { h24?: string };
+    transactions?: { h24?: { buys?: number; sells?: number } };
+  };
+  relationships?: { base_token?: { data?: { id?: string } }; dex?: { data?: { id?: string } } };
+};
+
 export async function readGecko(token: string): Promise<Raw["gecko"]> {
   const url = `https://api.geckoterminal.com/api/v2/networks/robinhood/tokens/${token}/pools?page=1`;
   const a = await getJsonRetry(url);
   const readAt = now();
-  if (!a.ok) return { ok: false, readAt, url, error: `GeckoTerminal: ${a.error}`, pools: null, topReserveUsd: null };
-  const data = ((a.body as { data?: { attributes?: { reserve_in_usd?: string } }[] }).data ?? []) as { attributes?: { reserve_in_usd?: string } }[];
+  if (!a.ok) return { ok: false, readAt, url, error: `GeckoTerminal: ${a.error}`, pools: null, topReserveUsd: null, list: [] };
+  const data = ((a.body as { data?: GtPool[] }).data ?? []) as GtPool[];
   const reserves = data.map((d) => num(d.attributes?.reserve_in_usd)).filter((x): x is number => x != null);
-  return { ok: true, readAt, url, pools: data.length, topReserveUsd: reserves.length ? Math.max(...reserves) : null };
+  // Every pool with its venue, so a pool DexScreener does not list (a launchpad curve, a new v4 pool) still counts.
+  const list = data
+    .filter((d) => /^0x([0-9a-fA-F]{40}|[0-9a-fA-F]{64})$/.test(d.attributes?.address ?? ""))
+    .slice(0, 30)
+    .map((d) => {
+      const at = d.attributes!;
+      const created = at.pool_created_at ? Date.parse(at.pool_created_at) : NaN;
+      const baseId = d.relationships?.base_token?.data?.id ?? "";
+      return {
+        address: at.address!.toLowerCase(),
+        dexId: d.relationships?.dex?.data?.id ?? "dex",
+        name: String(at.name ?? "").slice(0, 80),
+        baseIsToken: baseId.toLowerCase() === `robinhood_${token}`,
+        reserveUsd: num(at.reserve_in_usd),
+        priceUsd: num(at.base_token_price_usd),
+        volume24: num(at.volume_usd?.h24),
+        buys24: num(at.transactions?.h24?.buys),
+        sells24: num(at.transactions?.h24?.sells),
+        createdAt: Number.isFinite(created) ? created : null,
+        fdv: num(at.fdv_usd),
+      };
+    });
+  return { ok: true, readAt, url, pools: data.length, topReserveUsd: reserves.length ? Math.max(...reserves) : null, list };
 }
 
 /**
