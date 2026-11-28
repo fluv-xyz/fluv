@@ -11,7 +11,7 @@ export default function LedgerPage() {
       <PageHead
         kicker="Ledger"
         title="Reports that were anchored on chain."
-        lead="Anyone can anchor a report's digest and the Merkle root of its lines. The author can publish a newer version or retract it with a reason; the old record stays. An anchor proves a report existed at a block, nothing more."
+        lead="Anyone can anchor a report's digest and the Merkle root of its lines. The author can publish a newer version or retract it with a reason; the old record stays. An anchor proves a report existed at a block, nothing more. Open a report by its id to read its lines and prove any of them on chain, without a wallet."
       />
       <div className="wrap pb-24">
         <LedgerApp />

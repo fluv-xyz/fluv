@@ -12,7 +12,7 @@ export function GET() {
     `Network: ${CHAIN.name} (chain ${CHAIN.id}), gas ETH`,
     `Check a token: ${BRAND.url}/report/<token address>`,
     `Report API: GET ${BRAND.url}/api/report?address=<token address> (JSON, 10 per minute per network)`,
-    `Feed: ${BRAND.url}/feed · Ledger: ${BRAND.url}/ledger`,
+    `Feed: ${BRAND.url}/feed · Ledger: ${BRAND.url}/ledger · One anchored report with its lines and a live digest check: ${BRAND.url}/ledger/<id> (JSON: ${BRAND.url}/api/ledger/<id>)`,
     `Proof: ${BRAND.url}/api/proof (chain id, head block, contract code vs build, event counts, commit)`,
     `Method: ${BRAND.url}/method · API notes: ${BRAND.url}/api-docs`,
     `FluvLens: ${lensLive() ? CONTRACTS.lens : "not deployed yet (same code runs in an eth_call state override)"}`,

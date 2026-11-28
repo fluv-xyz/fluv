@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useState } from "react";
 import { encodeFunctionData } from "viem";
 import { CHAIN, explorerTx, shortAddress } from "@/config/brand";
@@ -24,6 +25,7 @@ export function AnchorPanel({ report }: { report: TokenReport }) {
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [tx, setTx] = useState<string | null>(null);
+  const [newId, setNewId] = useState<number | null>(null);
   const live = ledgerLive();
   const token = report.token as `0x${string}`;
 
@@ -72,6 +74,14 @@ export function AnchorPanel({ report }: { report: TokenReport }) {
       setTx(hash);
       const r = await waitForReceipt(hash);
       setMsg(r.ok ? `Anchored in block ${r.blockNumber.toLocaleString("en-US")}.` : "The transaction reverted; nothing was recorded.");
+      if (r.ok && w.address) {
+        // The new id, then one read of /api/ledger/<id> so the site pins this report's JSON to it right away.
+        const id = Number(await read<bigint>({ to: CONTRACTS.ledger, abi: LEDGER_ABI, fn: "latestOf", args: [token, w.address] }).catch(() => 0n));
+        if (id > 0) {
+          setNewId(id);
+          await fetch(`/api/ledger/${id}`, { cache: "no-store" }).catch(() => undefined);
+        }
+      }
     } catch (e) {
       setMsg(explain(e));
     } finally {
@@ -116,6 +126,11 @@ export function AnchorPanel({ report }: { report: TokenReport }) {
         <a className="chip justify-self-start" href={explorerTx(tx)} target="_blank" rel="noreferrer" data-testid="anchor-tx">
           tx {shortAddress(tx, 10, 6)}
         </a>
+      ) : null}
+      {newId ? (
+        <Link href={`/ledger/${newId}`} className="pbtn dark sm justify-self-start" data-testid="anchor-open">
+          Open report #{newId} to prove its lines
+        </Link>
       ) : null}
       {msg ? (
         <p className="text-[13px] text-[var(--muted)]" role="status" data-testid="anchor-msg">

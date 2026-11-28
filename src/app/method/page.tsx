@@ -46,8 +46,9 @@ export default function MethodPage() {
           <h2 className="disp h-md text-white">2. The lens</h2>
           <p>
             FluvLens is a read-only contract: <code>inspect(token, holders)</code> returns code size and hash, name, symbol, decimals, totalSupply, owner(), getOwner(), admin(), paused(), implementation(), the owner&apos;s balance and
-            whether the owner is a contract, plus balanceOf for up to 40 addresses, in one eth_call. Each probe gets 60,000 gas and at most 256 bytes back, so a hostile token cannot break the call. Until the owner deploys the lens, the site
-            runs the same compiled code inside eth_call with a state override (the code is placed at a scratch address for that one call); the report says which mode ran. Storage slots of another contract cannot be read from inside the EVM,
+            whether the owner is a contract, plus balanceOf for up to 40 addresses, in one eth_call. Each probe gets 60,000 gas and at most 256 bytes back, so a hostile token cannot break the call. FluvLens is a read-only view contract,
+            so it emits no events: its use shows up as calls, not logs. Where the lens is not deployed (a local test chain, for example), the site runs the same compiled code inside eth_call with a state override (the code is placed at a
+            scratch address for that one call); the report says which mode ran. Storage slots of another contract cannot be read from inside the EVM,
             so the site reads the EIP-1967 slots with eth_getStorageAt at the same block.
           </p>
           <p>
@@ -97,6 +98,11 @@ export default function MethodPage() {
             The digest is keccak256 of the report&apos;s lines (section, key, value, status, source, check time) with the token, chain and block. The sources root is a Merkle tree with one leaf per line:{" "}
             <code>keccak256(keccak256(abi.encode(section, keccak256(key), keccak256(value), keccak256(source), checkedAt))))</code>, pairs hashed in sorted order. Anyone can anchor both on FluvReportLedger with the block they read; the author can
             publish a newer version or retract. <code>verifyLine</code> checks one line against an anchored root. An anchor proves that a report existed at a block. It does not prove that the report is right.
+          </p>
+          <p>
+            A report cannot be rebuilt later with the same digest: each line carries the second its source was read, and the market APIs only answer with current values. So the site keeps the JSON of every report it builds for 30 days,
+            and once that report is anchored it keeps it for good under the report id. <code>/ledger/&lt;id&gt;</code> shows the record read from the chain, the lines, the digest recomputed from them (&quot;digest matches the ledger: yes/no&quot;)
+            and a free <code>verifyLine</code> call for any line, no wallet needed. Reports #1 to #3 were anchored before the site kept this JSON; their records stay valid, but their lines can only be checked with a downloaded copy.
           </p>
         </section>
         <section id="summary-model" className="grid grid-cols-1 gap-4">

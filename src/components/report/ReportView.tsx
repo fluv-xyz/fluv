@@ -6,6 +6,8 @@ import { CHAIN, explorerBlock, explorerToken, shortAddress } from "@/config/bran
 import { CONTRACTS, ledgerLive } from "@/config/contracts";
 import { LEDGER_ABI } from "@/lib/abi";
 import { read } from "@/lib/client";
+import { useJson } from "@/lib/useJson";
+import type { LedgerView } from "@/lib/server/ledger";
 import { leafOf, merkleProof, verifyProof, textHash } from "@/lib/report/merkle";
 import { SECTION_NAMES, type SectionId, type TokenReport } from "@/lib/report/types";
 import { LineRow, timeOf, StatusBadge } from "@/components/report/LineRow";
@@ -65,7 +67,8 @@ export function ReportView({ address }: { address: string }) {
   return <Report r={state.report} />;
 }
 
-function Report({ r }: { r: TokenReport & { cached?: boolean } }) {
+/** `anchoredId` set = this is the JSON of an anchored report (/ledger/<id>): no anchor panel, line proof pre-filled with the id. */
+export function Report({ r, anchoredId }: { r: TokenReport & { cached?: boolean }; anchoredId?: number }) {
   const na = r.lines.filter((l) => l.status === "na");
   const download = useMemo(() => URL.createObjectURL(new Blob([JSON.stringify(r, null, 2)], { type: "application/json" })), [r]);
   useEffect(() => () => URL.revokeObjectURL(download), [download]);
@@ -74,7 +77,9 @@ function Report({ r }: { r: TokenReport & { cached?: boolean } }) {
       {/* header */}
       <div className="grid grid-cols-1 gap-5 border-b border-[var(--line)] pb-8 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-end">
         <div>
-          <p className="kick">Evidence report · {r.isContract ? "token contract" : "no contract"}</p>
+          <p className="kick">
+            {anchoredId ? `Anchored report #${anchoredId} · as built at block ${r.block.toLocaleString("en-US")}` : `Evidence report · ${r.isContract ? "token contract" : "no contract"}`}
+          </p>
           <h1 className="disp h-lg mt-4 break-words" data-testid="report-title">
             {r.name ?? "Unnamed contract"} {r.symbol ? <span className="text-[var(--orange)]">({r.symbol})</span> : null}
           </h1>
@@ -88,7 +93,7 @@ function Report({ r }: { r: TokenReport & { cached?: boolean } }) {
             </a>
             <span className="chip time">Checked {new Date(r.checkedAt * 1000).toISOString().replace("T", " ").slice(0, 19)} UTC</span>
             <span className="chip time">{r.lensMode === "deployed" ? "Lens: deployed FluvLens" : r.lensMode === "override" ? "Lens: code in eth_call override" : "Lens: unavailable"}</span>
-            {r.cached ? <span className="chip time">Served from the 60 s cache</span> : null}
+            {r.cached && !anchoredId ? <span className="chip time">Served from the 60 s cache</span> : null}
           </div>
         </div>
         <div className="grid grid-cols-4 gap-2 text-center" data-testid="report-counts">
@@ -220,8 +225,8 @@ function Report({ r }: { r: TokenReport & { cached?: boolean } }) {
                 <PixelIcon name="doc" size={14} /> Download JSON
               </a>
             </div>
-            <AnchorPanel report={r} />
-            <LineVerify r={r} />
+            {anchoredId ? null : <AnchorPanel report={r} />}
+            <LineVerify r={r} anchoredId={anchoredId} />
           </section>
         </div>
       </div>
@@ -236,11 +241,17 @@ function Report({ r }: { r: TokenReport & { cached?: boolean } }) {
   );
 }
 
-/** Proof of one line against the sources root: local check always; on-chain verifyLine when an anchored report id is given. */
-function LineVerify({ r }: { r: TokenReport }) {
+/** Proof of one line against the sources root: local check always; on-chain verifyLine (a free read, no wallet) against an anchored id. */
+function LineVerify({ r, anchoredId }: { r: TokenReport; anchoredId?: number }) {
   const [idx, setIdx] = useState(0);
-  const [id, setId] = useState("");
+  const [typed, setTyped] = useState<string | null>(null);
   const [chain, setChain] = useState<string | null>(null);
+  // On a fresh read, look up this token's anchors: is this exact report anchored, and which version is current?
+  const { data: led } = useJson<LedgerView>(!anchoredId && ledgerLive() ? `/api/ledger?token=${r.token}` : null, 0);
+  const anchors = led?.reports ?? [];
+  const same = anchors.find((a) => a.digest.toLowerCase() === r.digest.toLowerCase() && !a.retracted) ?? null;
+  const latest = anchors.find((a) => !a.supersededBy && !a.retracted) ?? null;
+  const id = typed ?? (anchoredId ? String(anchoredId) : same ? String(same.id) : "");
   const leaves = useMemo(() => r.lines.map((l) => leafOf(l.section, l.id, l.value, l.source.url, l.checkedAt)), [r]);
   const l = r.lines[idx];
   const proof = merkleProof(leaves, idx);
@@ -254,7 +265,14 @@ function LineVerify({ r }: { r: TokenReport }) {
         fn: "verifyLine",
         args: [BigInt(id || "0"), l.section, textHash(l.id), textHash(l.value), textHash(l.source.url), BigInt(l.checkedAt), proof],
       });
-      setChain(ok ? `verifyLine(#${id}) = true: this line is part of anchored report #${id}.` : `verifyLine(#${id}) = false: not part of that report.`);
+      const other = !anchoredId ? anchors.find((a) => String(a.id) === id && a.digest.toLowerCase() !== r.digest.toLowerCase()) : undefined;
+      setChain(
+        ok
+          ? `verifyLine(#${id}) = true: this line is part of anchored report #${id}.`
+          : other
+            ? `verifyLine(#${id}) = false: report #${id} was built at block ${other.dataBlock.toLocaleString("en-US")}, and this page is a newer read. Open /ledger/${id} to prove its lines.`
+            : `verifyLine(#${id}) = false: not part of that report.`,
+      );
     } catch {
       setChain("The ledger could not be read.");
     }
@@ -279,13 +297,35 @@ function LineVerify({ r }: { r: TokenReport }) {
       <p className={local ? "text-[var(--teal)]" : "text-[var(--red)]"} data-testid="line-local">
         {local ? "Local check: this line folds to the sources root." : "Local check failed."} Checked at {timeOf(l.checkedAt)}.
       </p>
+      {ledgerLive() && !anchoredId && led ? (
+        same ? (
+          <p className="text-[13px] text-[var(--teal)]" data-testid="line-anchored-same">
+            This exact report is anchored as #{same.id}: the id is filled in below.
+          </p>
+        ) : latest ? (
+          <p className="text-[13px] text-[var(--muted)]" data-testid="line-anchored-latest">
+            This page is a new read at block {r.block.toLocaleString("en-US")}, so its lines are not in any anchor yet. Latest anchored version for this token: #{latest.id} at block{" "}
+            {latest.dataBlock.toLocaleString("en-US")}.{" "}
+            <Link href={`/ledger/${latest.id}`} className="underline">
+              Open #{latest.id} to verify its lines
+            </Link>
+            .
+          </p>
+        ) : (
+          <p className="small">This token has no anchored report yet, so there is no id to verify against.</p>
+        )
+      ) : null}
       {ledgerLive() ? (
         <div className="flex flex-wrap items-center gap-3">
-          <input className="field h-10 w-40" placeholder="report id" value={id} onChange={(e) => setId(e.target.value.replace(/\D/g, ""))} aria-label="Anchored report id" />
-          <button type="button" className="pbtn dark sm" onClick={onChain} disabled={!id}>
+          <input className="field h-10 w-40" placeholder="report id" value={id} onChange={(e) => setTyped(e.target.value.replace(/\D/g, ""))} aria-label="Anchored report id" data-testid="line-id" />
+          <button type="button" className="pbtn dark sm" onClick={onChain} disabled={!id} data-testid="line-verify-chain">
             Verify on chain
           </button>
-          {chain ? <span className="text-[13px] text-[var(--muted)]">{chain}</span> : null}
+          {chain ? (
+            <span className="text-[13px] text-[var(--muted)]" data-testid="line-chain">
+              {chain}
+            </span>
+          ) : null}
         </div>
       ) : (
         <p className="small">On-chain verifyLine becomes available once FluvReportLedger is deployed on {CHAIN.name}.</p>

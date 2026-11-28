@@ -53,23 +53,35 @@ export function LedgerApp() {
                 <th>Author</th>
                 <th>Status</th>
                 <th>Digest</th>
+                <th>Lines</th>
                 <th>Tx</th>
               </tr>
             </thead>
             <tbody>
               {data.reports.map((a) => (
                 <tr key={a.id}>
-                  <td className="text-[var(--orange)]">#{a.id}</td>
                   <td>
-                    <Link href={`/report/${a.token}`} className="underline">
-                      {shortAddress(a.token)}
+                    <Link href={`/ledger/${a.id}`} className="text-[var(--orange)] underline" data-testid={`ledger-open-${a.id}`}>
+                      #{a.id}
                     </Link>
                   </td>
+                  <td>{shortAddress(a.token)}</td>
                   <td>v{a.version}</td>
                   <td>#{a.dataBlock.toLocaleString("en-US")}</td>
                   <td>{shortAddress(a.author)}</td>
                   <td>{a.retracted ? "retracted" : a.supersededBy ? `replaced by #${a.supersededBy}` : "current"}</td>
                   <td className="text-[12px] text-[var(--faint)]">{shortAddress(a.digest, 8, 6)}</td>
+                  <td className="whitespace-nowrap">
+                    {a.held ? (
+                      <Link href={`/ledger/${a.id}`} className="underline">
+                        open + prove
+                      </Link>
+                    ) : (
+                      <span className="text-[var(--faint)]" title="This site does not hold the JSON of this report; the record on chain stays valid.">
+                        JSON not kept
+                      </span>
+                    )}
+                  </td>
                   <td>
                     <a className="chip" href={explorerTx(a.tx)} target="_blank" rel="noreferrer">
                       tx

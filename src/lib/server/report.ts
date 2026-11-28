@@ -12,6 +12,7 @@ import type { FeedEntry, ReadLog, TokenReport } from "@/lib/report/types";
 import { readExplorer, readGecko, readMarket } from "@/lib/server/sources";
 import { cleanTokenText } from "@/lib/report/summaryGuard";
 import { getStore } from "@/lib/server/store";
+import { keepByDigest } from "@/lib/server/anchored";
 import { modelSummary } from "@/lib/server/summary";
 
 /*
@@ -233,6 +234,8 @@ async function remember(r: TokenReport) {
   if (store) {
     await store.pushCapped(FEED_KEY, JSON.stringify(e), 200);
     await store.setEx(`report:${r.token}`, JSON.stringify(r, (_, v) => (typeof v === "bigint" ? v.toString() : v)), 7 * 86400);
+    // Kept by digest, so an anchor of exactly this report can be opened and proven later (see anchored.ts).
+    await keepByDigest(r);
   } else {
     memFeed.unshift(e);
     memFeed.length = Math.min(memFeed.length, 200);

@@ -24,6 +24,8 @@ export type Anchored = {
   tx: string;
   supersededBy: number;
   retracted: boolean;
+  /** Set by /api/ledger: this site holds the anchored JSON (open /ledger/<id> to prove its lines). */
+  held?: boolean;
 };
 
 export type LedgerView = {

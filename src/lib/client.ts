@@ -2,6 +2,7 @@ import { decodeErrorResult, decodeFunctionResult, encodeFunctionData, type Abi }
 import { CHAIN } from "@/config/brand";
 import { LEDGER_ABI } from "@/lib/abi";
 import { reasonsOf } from "@/lib/report/bits";
+import { buildTxFees, type TxFees } from "@/lib/txfees";
 
 const ALL_ERRORS = [...LEDGER_ABI].filter((x) => x.type === "error");
 
@@ -124,15 +125,44 @@ export async function readMany(reads: Read[]): Promise<unknown[]> {
   return out;
 }
 
+/**
+ * Gas limit and EIP-1559 fees for a write, estimated on the site's own read path (relay first) before the wallet opens. A refusal
+ * by the contract or the node (revert, insufficient funds) is thrown as a final ChainError, so its reasons are shown and nothing is
+ * sent; when no endpoint answers, nothing is sent either.
+ */
+export async function prepareTx(tx: { from: string; to?: string; data: string; value?: string }): Promise<TxFees> {
+  const call = { from: tx.from, ...(tx.to ? { to: tx.to } : {}), data: tx.data, ...(tx.value ? { value: tx.value } : {}) };
+  let estimate: string;
+  let baseFee: string | undefined;
+  try {
+    estimate = await rpcCall<string>("eth_estimateGas", [call, "latest"]);
+    const block = await rpcCall<{ baseFeePerGas?: string } | null>("eth_getBlockByNumber", ["latest", false]);
+    baseFee = block?.baseFeePerGas ?? (await rpcCall<string>("eth_gasPrice", []));
+  } catch (e) {
+    if (e instanceof ChainError && e.final) throw e;
+    // The node answers an estimate it refuses with an error that is not always tagged as a revert; keep its words.
+    if (e instanceof ChainError) throw new ChainError(`The chain refused the gas estimate, so nothing was sent: ${e.message}`, e.data, true);
+    throw new Error("Could not estimate gas from the chain right now, so nothing was sent. Try again in a moment.");
+  }
+  return buildTxFees(estimate, baseFee);
+}
+
+/** How long to wait for a receipt before telling the visitor to look in the wallet. */
+export const RECEIPT_WAIT_MS = 60_000;
+
 /** Waits for a transaction receipt; resolves its status. */
-export async function waitForReceipt(hash: string, timeoutMs = 120_000): Promise<{ ok: boolean; blockNumber: number; contractAddress: string | null }> {
+export async function waitForReceipt(hash: string, timeoutMs = RECEIPT_WAIT_MS): Promise<{ ok: boolean; blockNumber: number; contractAddress: string | null }> {
   const until = Date.now() + timeoutMs;
   while (Date.now() < until) {
     const r = await rpcCall<{ status: string; blockNumber: string; contractAddress: string | null } | null>("eth_getTransactionReceipt", [hash]).catch(() => null);
     if (r) return { ok: r.status === "0x1", blockNumber: Number(BigInt(r.blockNumber)), contractAddress: r.contractAddress };
     await new Promise((res) => setTimeout(res, 1200));
   }
-  throw new Error("No receipt yet. The transaction may still land; check the explorer.");
+  const seen = await rpcCall<unknown>("eth_getTransactionByHash", [hash]).catch(() => undefined);
+  const secs = Math.round(timeoutMs / 1000);
+  if (seen === null)
+    throw new Error(`No receipt after ${secs} seconds and the chain has not seen this transaction. The wallet may not have broadcast it: check the wallet's Activity tab before trying again.`);
+  throw new Error(`No receipt after ${secs} seconds. The transaction may still land; check the explorer link and the wallet's Activity tab.`);
 }
 
 /** Plain words for a revert from Fluv's contract, or the wallet's own message. */

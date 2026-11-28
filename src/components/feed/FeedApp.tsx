@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { explorerAddress, explorerTx, shortAddress } from "@/config/brand";
+import { ledgerLive } from "@/config/contracts";
 import { useJson } from "@/lib/useJson";
 import type { FeedEntry } from "@/lib/report/types";
 import type { LedgerView } from "@/lib/server/ledger";
@@ -88,7 +89,9 @@ export function FeedApp() {
             <ul className="mt-6 grid gap-3" data-testid="feed-anchored">
               {anchored.slice(0, 30).map((a) => (
                 <li key={a.id} className="panel grid grid-cols-1 gap-1 text-[13.5px] sm:grid-cols-[auto_minmax(0,1fr)_auto] sm:items-center sm:gap-5">
-                  <span className="px text-[var(--orange)]">#{a.id}</span>
+                  <Link href={`/ledger/${a.id}`} className="px text-[var(--orange)] underline">
+                    #{a.id}
+                  </Link>
                   <span className="min-w-0 truncate">
                     <Link href={`/report/${a.token}`} className="text-white hover:text-[var(--orange)]">
                       {shortAddress(a.token)}
@@ -108,6 +111,10 @@ export function FeedApp() {
           ) : (
             <p className="mt-4 text-[var(--muted)]">No report has been anchored yet. Open any report and use &quot;Anchor this report&quot;.</p>
           )
+        ) : !data ? (
+          <p className="mt-4 text-[var(--muted)]">{error ?? "Reading the ledger…"}</p>
+        ) : ledgerLive() ? (
+          <p className="mt-4 text-[var(--muted)]">The ledger could not be read right now. Try again in a minute.</p>
         ) : (
           <p className="mt-4 text-[var(--muted)]">FluvReportLedger is not deployed yet, so nothing is anchored. Reports work without it.</p>
         )}

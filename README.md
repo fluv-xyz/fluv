@@ -18,7 +18,7 @@ This repository is the working code behind https://fluv.xyz.
 
 | Path | What it is |
 |---|---|
-| `src/app/` | Pages (`/`, `/report`, `/report/[address]`, `/feed`, `/ledger`, `/method`, `/api-docs`, `/token`) and API routes (`/api/report`, `/api/feed`, `/api/ledger`, `/api/proof`, `/api/chain`, `/api/rpc`). |
+| `src/app/` | Pages (`/`, `/report`, `/report/[address]`, `/feed`, `/ledger`, `/ledger/[id]`, `/method`, `/api-docs`, `/token`) and API routes (`/api/report`, `/api/feed`, `/api/ledger`, `/api/ledger/[id]`, `/api/proof`, `/api/chain`, `/api/rpc`). |
 | `src/lib/report/` | Pure report logic: the twelve indicator rules, the bytecode selector scan, the digest and Merkle tree (same formula as the contract), and the guard rails around the optional model. Unit tested. |
 | `src/lib/server/` | Pinned-block chain reads, the lens call, market and explorer sources, the feed store, ledger event scans, the optional model call. |
 | `src/components/` | Report view, anchor panel, feed and ledger tables, the pixel hero terminal, the wallet dialog. |
@@ -48,7 +48,7 @@ forge test --match-contract Fork --fork-url https://rpc.mainnet.chain.robinhood.
 
 ### What was checked for this snapshot
 
-28 Nov 2026 (UTC), Node.js 25, forge 1.5.1: typecheck exit 0; `npm test` 40 pass / 0 fail (report rules, selector scan, Merkle parity with Solidity, model guard rails including a hostile token name, relay, rate limits, deployment checks); `next build` 24 routes; `forge test` 41 passed (FluvLens unit + hostile tokens + fuzz, FluvReportLedger unit + fuzz, 5 invariants) and 4 fork tests on a Robinhood Chain fork. An end-to-end run on an anvil fork with chain id 4663 (both contracts deployed, injected test wallets) passed 9 of 9 browser steps, and `verify-deployment` printed MATCH for the true deployment and MISMATCH for swapped addresses. On Robinhood Chain itself (28 Nov 2026) both deployment receipts have status 1, `verify-deployment` printed MATCH for the two addresses above, and Blockscout verified both sources.
+28 Nov 2026 (UTC), Node.js 25, forge 1.5.1: typecheck exit 0; `npm test` 40 pass / 0 fail (report rules, selector scan, Merkle parity with Solidity, model guard rails including a hostile token name, relay, rate limits, deployment checks); `next build` 24 routes; `forge test` 41 passed (FluvLens unit + hostile tokens + fuzz, FluvReportLedger unit + fuzz, 5 invariants) and 4 fork tests on a Robinhood Chain fork. An end-to-end run on an anvil fork with chain id 4663 (both contracts deployed, injected test wallets) passed 9 of 9 browser steps, and `verify-deployment` printed MATCH for the true deployment and MISMATCH for swapped addresses. On Robinhood Chain itself (28 Nov 2026) both deployment receipts have status 1, `verify-deployment` printed MATCH for the two addresses above, and Blockscout verified both sources. Later the same day, after the `/ledger/<id>` change: `npm test` 46 pass / 0 fail, and a local run on an anvil fork with a Redis REST stand-in anchored a freshly built report, then `/api/ledger/1` returned it with digest and sources root matching and `verifyLine` answered true for all 29 lines.
 
 ## Look at the site
 
@@ -69,7 +69,7 @@ Open http://localhost:7040. Reports, the feed and the API work with no configura
 
 Both were deployed from `0xc82c6a9d09d93d8dbc2b83a59612c0c41987780f` with no constructor arguments and are verified on Blockscout (solc 0.8.28, standard JSON input).
 
-`FluvLens` returns many facts about one token in a single `eth_call`; each probe is capped in gas and return size so a hostile token cannot break it. `FluvReportLedger` records report digests (token, data block, digest, sources root, schema), lets the author publish a newer version or retract one, and checks a single line against an anchored root with `verifyLine`. Neither contract has an owner, an admin, a fee or an upgrade path, and neither holds funds. An anchor proves that a report existed at a block; it does not prove that the report is right.
+`FluvLens` returns many facts about one token in a single `eth_call`; each probe is capped in gas and return size so a hostile token cannot break it. `FluvReportLedger` records report digests (token, data block, digest, sources root, schema), lets the author publish a newer version or retract one, and checks a single line against an anchored root with `verifyLine`. Neither contract has an owner, an admin, a fee or an upgrade path, and neither holds funds. An anchor proves that a report existed at a block; it does not prove that the report is right. A report cannot be rebuilt later with the same digest (each line carries the second its source was read), so the site keeps the JSON of each report it builds and pins it to its anchor: `/ledger/<id>` shows the record, the lines, the digest recomputed against the ledger and a free `verifyLine` for any line. Reports #1 to #3 were anchored before the site kept that JSON; their records stay valid, but their lines can only be checked with a downloaded copy.
 
 ## Verify a deployment
 

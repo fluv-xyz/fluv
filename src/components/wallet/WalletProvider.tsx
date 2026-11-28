@@ -14,6 +14,7 @@ import { useLocalStore } from "@/components/wallet/useLocalStore";
 import { walletConnectProvider } from "@/components/wallet/walletconnect";
 import { formatEth, rpc } from "@/lib/rpc";
 import { storageKey } from "@/config/storage";
+import { prepareTx } from "@/lib/client";
 
 /**
  * Wallet connection over EIP-6963 browser wallets and WalletConnect.
@@ -332,17 +333,19 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
     async (tx: { to?: string; data: string; value?: bigint }) => {
       if (!active || !remembered) throw new Error("Connect a wallet first.");
       if ((await readChainId(active.provider)) !== chain.id) throw new Error(`Switch the wallet to ${chain.name} first.`);
+      const call = {
+        from: remembered.address,
+        ...(tx.to ? { to: tx.to } : {}),
+        data: tx.data,
+        ...(tx.value ? { value: `0x${tx.value.toString(16)}` } : {}),
+      };
+      // Gas and fees come from the site's own estimate, so the wallet does not guess them from a simulation that lacks this
+      // chain's precompiles. A refusal (revert, funds) is thrown here with its reasons and the wallet never opens.
+      const fees = await prepareTx(call);
       try {
         return (await active.provider.request({
           method: "eth_sendTransaction",
-          params: [
-            {
-              from: remembered.address,
-              ...(tx.to ? { to: tx.to } : {}),
-              data: tx.data,
-              ...(tx.value ? { value: `0x${tx.value.toString(16)}` } : {}),
-            },
-          ],
+          params: [{ ...call, ...fees }],
         })) as string;
       } catch (cause) {
         throw new Error(describe(cause, "The wallet did not send the transaction."));

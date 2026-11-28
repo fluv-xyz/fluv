@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { buildLines, countLines, ruleSummary, sealReport, type Raw } from "./rules";
+import { buildLines, clearReason, countLines, ruleSummary, sealReport, type Raw } from "./rules";
+import { looksLikeReport, matchAnchored } from "./anchorMatch";
 import { push4Set, foundSelectors } from "./selectors";
 
 const word = (n: bigint | number) => `0x${BigInt(n).toString(16).padStart(64, "0")}`;
@@ -111,4 +112,38 @@ test("selector scan skips PUSH data and finds real PUSH4 constants", () => {
   assert.equal(push4Set(hidden).has("40c10f19"), false);
   assert.deepEqual(foundSelectors("0x638456cb5900").map((s) => s.cap), ["pause"]);
   assert.deepEqual(foundSelectors(null), []);
+});
+
+test("clear indicator rows state their firing condition as 'Fires when:', fired rows keep the plain reason", () => {
+  const r = raw();
+  r.lens!.owner = { ok: true, data: `0x${"ff".repeat(32)}` };
+  const L = byId(r);
+  assert.equal(L["risk.R1"].status, "clear");
+  assert.match(L["risk.R1"].reason!, /^Fires when: owner\(\)/);
+  assert.equal(L["risk.R5"].status, "clear");
+  assert.match(L["risk.R5"].reason!, /^Fires when: functions that set taxes/);
+  assert.equal(L["risk.R3"].status, "flag");
+  assert.doesNotMatch(L["risk.R3"].reason!, /Fires when/);
+  for (const l of buildLines(r)) if (l.section === 4 && l.status === "clear") assert.match(l.reason ?? "", /^Fires when: /, l.id);
+  assert.equal(clearReason("The oldest pool is young."), "Fires when: the oldest pool is young.");
+  assert.equal(clearReason("EIP-1967 slot set."), "Fires when: EIP-1967 slot set.");
+});
+
+test("an anchored record matches its report JSON and nothing else", () => {
+  const lines = buildLines(raw());
+  const seal = sealReport({ token: T, chainId: 4663, block: 100 }, lines);
+  const report = { token: T, chainId: 4663, block: 100, lines };
+  const rec = { token: T, dataBlock: 100, digest: seal.digest, sourcesRoot: seal.sourcesRoot };
+  assert.equal(matchAnchored(report, rec).all, true);
+  // Reasons and labels are not hashed: rewording them keeps the match.
+  assert.equal(matchAnchored({ ...report, lines: lines.map((l) => ({ ...l, reason: "x", label: "y" })) }, rec).all, true);
+  // A changed value, a changed check time, another block or another token do not match.
+  assert.equal(matchAnchored({ ...report, lines: lines.map((l, i) => (i === 0 ? { ...l, value: "1 bytes" } : l)) }, rec).digest, false);
+  assert.equal(matchAnchored({ ...report, lines: lines.map((l, i) => (i === 0 ? { ...l, checkedAt: l.checkedAt + 1 } : l)) }, rec).sourcesRoot, false);
+  const later = matchAnchored({ ...report, block: 101 }, rec);
+  assert.equal(later.digest, false);
+  assert.equal(later.block, false);
+  assert.equal(matchAnchored(report, { ...rec, token: OWNER }).all, false);
+  assert.equal(looksLikeReport({ ...report }), true);
+  assert.equal(looksLikeReport({ token: T, lines: [{}] }), false);
 });
