@@ -1,3 +1,4 @@
+import { isWebUrl } from "@/lib/report/urls";
 import type { Line } from "@/lib/report/types";
 
 const STATUS_TEXT = { ok: "Read", flag: "Flag", note: "Note", clear: "Clear", na: "N/A" } as const;
@@ -8,7 +9,8 @@ export function timeOf(unix: number) {
 
 /** Where a source chip points: a real URL, or for chain reads the method name (no link). */
 export function SourceChip({ source }: { source: Line["source"] }) {
-  return /^https?:\/\//.test(source.url) ? (
+  // Only http(s) becomes a link; anything else (rpc:<method>, or an unexpected scheme) is shown as text.
+  return isWebUrl(source.url) ? (
     <a className="chip" href={source.url} target="_blank" rel="noreferrer" title={source.url}>
       {source.label}
     </a>
@@ -32,7 +34,7 @@ export function LineRow({ line, compact = false }: { line: Line; compact?: boole
         <span>{line.label}</span>
       </div>
       <div className="val">
-        {line.href ? (
+        {isWebUrl(line.href) ? (
           <a href={line.href} target="_blank" rel="noreferrer" className="underline decoration-[var(--panel-3)] underline-offset-4 hover:decoration-[var(--orange)]">
             {line.value}
           </a>

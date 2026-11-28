@@ -1,4 +1,5 @@
 import { sealReport } from "./rules";
+import { isSourceUrl, isWebUrl } from "./urls";
 import type { TokenReport } from "./types";
 
 /*
@@ -28,16 +29,40 @@ export function matchAnchored(report: Pick<TokenReport, "token" | "chainId" | "b
   return { digest, sourcesRoot, token, block, all: digest && sourcesRoot && token && block, recomputed: { digest: seal.digest, sourcesRoot: seal.sourcesRoot } };
 }
 
-/** Light shape check before a JSON from storage or from a visitor's file is used as a report. */
+export { isSourceUrl, isWebUrl };
+
+const STATUSES = new Set(["ok", "flag", "note", "clear", "na"]);
+const optText = (x: unknown) => x === undefined || typeof x === "string";
+
+/**
+ * Shape check before a JSON from storage or from a visitor's file is used as a report. Strict on everything that ends up in an
+ * attribute (source URLs and links must be http(s); "rpc:<method>" sources are text only); every other string is rendered as text.
+ */
 export function looksLikeReport(v: unknown): v is TokenReport {
   const r = v as TokenReport | null;
   return Boolean(
     r &&
       typeof r === "object" &&
       typeof r.token === "string" &&
-      typeof r.chainId === "number" &&
-      typeof r.block === "number" &&
+      /^0x[0-9a-fA-F]{40}$/.test(r.token) &&
+      Number.isSafeInteger(r.chainId) &&
+      Number.isSafeInteger(r.block) &&
       Array.isArray(r.lines) &&
-      r.lines.every((l) => l && typeof l.id === "string" && typeof l.value === "string" && typeof l.section === "number" && typeof l.checkedAt === "number" && l.source && typeof l.source.url === "string"),
+      r.lines.length <= 500 &&
+      r.lines.every(
+        (l) =>
+          l &&
+          typeof l.id === "string" &&
+          typeof l.label === "string" &&
+          typeof l.value === "string" &&
+          [1, 2, 3, 4, 5].includes(l.section) &&
+          STATUSES.has(l.status) &&
+          Number.isSafeInteger(l.checkedAt) &&
+          l.source &&
+          typeof l.source.label === "string" &&
+          isSourceUrl(l.source.url) &&
+          optText(l.reason) &&
+          (l.href === undefined || isWebUrl(l.href)),
+      ),
   );
 }

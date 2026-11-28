@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { buildLines, clearReason, countLines, ruleSummary, sealReport, type Raw } from "./rules";
-import { looksLikeReport, matchAnchored } from "./anchorMatch";
+import { isWebUrl, looksLikeReport, matchAnchored } from "./anchorMatch";
 import { push4Set, foundSelectors } from "./selectors";
 
 const word = (n: bigint | number) => `0x${BigInt(n).toString(16).padStart(64, "0")}`;
@@ -146,4 +146,22 @@ test("an anchored record matches its report JSON and nothing else", () => {
   assert.equal(matchAnchored(report, { ...rec, token: OWNER }).all, false);
   assert.equal(looksLikeReport({ ...report }), true);
   assert.equal(looksLikeReport({ token: T, lines: [{}] }), false);
+});
+
+test("a report JSON from outside the server is refused when a link or source is not http(s) (or an rpc: text source)", () => {
+  const lines = buildLines(raw());
+  const ok = { token: T, chainId: 4663, block: 100, lines };
+  assert.equal(looksLikeReport(ok), true);
+  const withSource = (url: string) => ({ ...ok, lines: lines.map((l, i) => (i === 0 ? { ...l, source: { ...l.source, url } } : l)) });
+  const withHref = (href: string) => ({ ...ok, lines: lines.map((l, i) => (i === 0 ? { ...l, href } : l)) });
+  assert.equal(looksLikeReport(withSource("javascript:alert(1)")), false);
+  assert.equal(looksLikeReport(withSource("JavaScript:alert(1)")), false);
+  assert.equal(looksLikeReport(withSource("data:text/html,x")), false);
+  assert.equal(looksLikeReport(withSource("rpc:eth_call:FluvLens.inspect")), true);
+  assert.equal(looksLikeReport(withSource("rpc:x<script>")), false);
+  assert.equal(looksLikeReport(withHref("javascript:alert(1)")), false);
+  assert.equal(looksLikeReport(withHref("https://robinhoodchain.blockscout.com/address/0x1")), true);
+  assert.equal(looksLikeReport({ ...ok, token: "javascript:alert(1)" }), false);
+  assert.equal(isWebUrl("https://x.y/a?b=1"), true);
+  assert.equal(isWebUrl(" javascript:alert(1)"), false);
 });

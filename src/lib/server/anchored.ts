@@ -48,9 +48,47 @@ export type LedgerRecord = {
   block: number | null;
 };
 
-/** getReport(id) on FluvReportLedger at the latest block. null = no such id. */
+const RECORD_TTL = 15_000;
+let countCache: { at: number; value: number } | null = null;
+let countFlying: Promise<number> | null = null;
+const recordCache = new Map<number, { at: number; value: LedgerRecord }>();
+const recordFlying = new Map<number, Promise<LedgerRecord | null>>();
+
+/** reportCount() on the ledger, cached 15 s with one call in flight: ids above it are refused without any further RPC. */
+export async function reportCount(): Promise<number> {
+  if (countCache && Date.now() - countCache.at < RECORD_TTL) return countCache.value;
+  countFlying ??= rpc<string>("eth_call", [{ to: CONTRACTS.ledger, data: encodeFunctionData({ abi: LEDGER_ABI, functionName: "reportCount" }) }, "latest"])
+    .then((raw) => {
+      const value = Number(decodeFunctionResult({ abi: LEDGER_ABI, functionName: "reportCount", data: raw as Hex }) as bigint);
+      countCache = { at: Date.now(), value };
+      return value;
+    })
+    .finally(() => {
+      countFlying = null;
+    });
+  return countFlying;
+}
+
+/** getReport(id) on FluvReportLedger, cached 15 s per id (one call in flight per id). null = no such id. */
 export async function readRecord(id: number): Promise<LedgerRecord | null> {
   if (!ledgerLive() || !Number.isSafeInteger(id) || id < 1) return null;
+  if (id > (await reportCount())) return null;
+  const hit = recordCache.get(id);
+  if (hit && Date.now() - hit.at < RECORD_TTL) return hit.value;
+  let p = recordFlying.get(id);
+  if (!p) {
+    p = fetchRecord(id).finally(() => recordFlying.delete(id));
+    recordFlying.set(id, p);
+  }
+  const value = await p;
+  if (value) {
+    if (recordCache.size > 500) recordCache.clear();
+    recordCache.set(id, { at: Date.now(), value });
+  }
+  return value;
+}
+
+async function fetchRecord(id: number): Promise<LedgerRecord | null> {
   const data = encodeFunctionData({ abi: LEDGER_ABI, functionName: "getReport", args: [BigInt(id)] });
   let raw: string;
   try {
@@ -142,24 +180,36 @@ export async function loadAnchored(id: number): Promise<AnchoredView | null> {
   return { id, record, report, match: matchAnchored(report, record), missing: null, storeConfigured: true };
 }
 
-/** For the ledger list: which ids have their JSON on this site. Pins any anchored report still held by digest. */
-export async function heldIds(reports: { id: number; digest: string }[]): Promise<Set<number>> {
+const mismatchKey = (id: number) => `mismatch:${id}`;
+
+/**
+ * For the ledger list: which ids have their JSON on this site. No RPC here: a JSON still held by digest is compared with the
+ * record the event scan already returned (digest, sources root, token, data block) and pinned when it matches. A failed
+ * match is remembered for a day ("mismatch:<id>"), so it is not rechecked on every request.
+ */
+export async function heldIds(reports: { id: number; token: string; dataBlock: number; digest: string; sourcesRoot: string }[]): Promise<Set<number>> {
   const store = getStore();
   const held = new Set<number>();
   if (!store || !reports.length) return held;
   const list = reports.slice(0, 100);
   const pinned = await store.mget(list.map((r) => anchoredKey(r.id))).catch(() => list.map(() => null));
-  const rest = list.filter((_, i) => {
-    if (pinned[i]) held.add(list[i].id);
+  const rest = list.filter((r, i) => {
+    if (pinned[i]) held.add(r.id);
     return !pinned[i];
   });
   if (!rest.length) return held;
-  const loose = await store.mget(rest.map((r) => digestKey(r.digest))).catch(() => rest.map(() => null));
+  const bad = await store.mget(rest.map((r) => mismatchKey(r.id))).catch(() => rest.map(() => "1"));
+  const open = rest.filter((_, i) => !bad[i]);
+  if (!open.length) return held;
+  const loose = await store.mget(open.map((r) => digestKey(r.digest))).catch(() => open.map(() => null));
   await Promise.all(
-    rest.map(async (r, i) => {
-      if (!loose[i]) return;
-      const v = await loadAnchored(r.id).catch(() => null);
-      if (v?.report && v.match?.all) held.add(r.id);
+    open.map(async (r, i) => {
+      const report = parse(loose[i]);
+      if (!report) return;
+      if (matchAnchored(report, r).all) {
+        await store.set(anchoredKey(r.id), JSON.stringify(report, replacer)).catch(() => undefined);
+        held.add(r.id);
+      } else await store.setEx(mismatchKey(r.id), "1", 86400).catch(() => undefined);
     }),
   );
   return held;

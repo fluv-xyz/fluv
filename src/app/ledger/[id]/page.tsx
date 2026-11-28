@@ -1,5 +1,8 @@
 import type { Metadata } from "next";
+import { headers } from "next/headers";
 import { notFound } from "next/navigation";
+import { allowPublic } from "@/lib/guard";
+import { getStore } from "@/lib/server/store";
 import { AnchoredReportView } from "@/components/report/AnchoredReportView";
 import { loadAnchored } from "@/lib/server/anchored";
 import { pageMeta } from "@/lib/seo";
@@ -20,6 +23,16 @@ export async function generateMetadata({ params }: { params: Promise<{ id: strin
 export default async function AnchoredPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   if (!/^[1-9][0-9]{0,8}$/.test(id)) notFound();
+  // Same limit as GET /api/ledger/<id>: the page does the same chain reads.
+  const request = new Request("http://page.local/ledger", { headers: new Headers(await headers()) });
+  if (!(await allowPublic(getStore(), request, "ledger-id", 30, 900)))
+    return (
+      <div className="wrap pb-24 pt-32 sm:pt-36">
+        <div className="panel">
+          <p className="text-[var(--red)]">Too many requests. Slow down a little and reload in a minute.</p>
+        </div>
+      </div>
+    );
   let view: Awaited<ReturnType<typeof loadAnchored>> = null;
   let failed = false;
   try {
