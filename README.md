@@ -102,7 +102,7 @@ The site offers to add it when you connect.
 
 ## Token
 
-$FLUV is the community token of Fluv on Robinhood Chain. Contract address: announced on https://fluv.xyz at launch. It has no promised value. Extra report quota, batch checks and API access are planned token features; reports work without the token.
+$FLUV is the community token of Fluv on Robinhood Chain. Contract address: `0xc455a8de1f22eb4b2f81064df492a36b542b90bf` (launched on Pons, https://fluv.xyz/token). It has no promised value. Extra report quota, batch checks and API access are planned token features; reports work without the token.
 
 ## Deploy your own
 

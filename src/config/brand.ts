@@ -3,7 +3,7 @@
 // and every explorer link derive from it. Anything that is not a 0x + 40 hex address is treated as "not launched yet".
 
 /** Contract address of $FLUV on Robinhood Chain. "TBA" until the token exists. */
-const CA: string = "TBA";
+const CA: string = "0xc455a8de1f22eb4b2f81064df492a36b542b90bf";
 
 /**
  * True once the domain points at this deployment. While false, the production *.vercel.app host is served as is (kept
