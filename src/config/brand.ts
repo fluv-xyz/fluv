@@ -8,9 +8,9 @@ const CA: string = "TBA";
 /**
  * True once the domain points at this deployment. While false, the production *.vercel.app host is served as is (kept
  * out of search with noindex) instead of redirecting to a domain that does not serve the site.
- * DNS 28 Nov 2026 (DoH): fluv.xyz has no NS and no A record yet.
+ * 28 Nov 2026: fluv.xyz serves this deployment on Vercel (www redirects to the apex).
  */
-export const DOMAIN_LIVE = false;
+export const DOMAIN_LIVE = true;
 
 export const isAddress = (v: string): v is `0x${string}` => /^0x[0-9a-fA-F]{40}$/.test(v);
 
@@ -22,7 +22,7 @@ const SLUG = "fluv";
 const TICKER = "FLUV";
 const DOMAIN = "fluv.xyz";
 /** X account of the project (the owner's handle, exactly as written in the order). */
-const X_HANDLE = "fluv";
+const X_HANDLE = "fluv_xyz";
 
 export const BRAND = {
   name: NAME,
@@ -34,16 +34,17 @@ export const BRAND = {
   url: `https://${DOMAIN}`,
   /** Token name: the owner wrote "fluv"; shown capitalised. */
   tokenName: "Fluv",
-  /** The owner's slogan (first sentence) and tagline (second), exact words. */
+  /** The owner's slogan (first sentence) and tagline (second). */
   slogan: "Follow the evidence behind each token.",
-  tagline: "AI research tools.",
+  tagline: "Token research tools.",
   category: "Evidence reports for tokens on Robinhood Chain",
   chainName: "Robinhood Chain",
   description: `${NAME} turns a Robinhood Chain token address into one evidence report: market, contract, holders and risk indicators, where every line carries its source and the time it was checked, and everything that could not be checked is listed as not available. Facts come from the chain and public market APIs by plain code; an optional language model may only word the summary.`,
   x: `https://x.com/${X_HANDLE}`,
-  xHandle: `@${X_HANDLE}`,
+  hasX: X_HANDLE.length > 0,
+  xHandle: X_HANDLE ? `@${X_HANDLE}` : "",
   // Public source repository: none yet, so the link stays hidden.
-  github: "https://github.com",
+  github: "https://github.com/fluv-xyz/fluv",
   ca: CA,
 } as const;
 

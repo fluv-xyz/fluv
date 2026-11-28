@@ -2,15 +2,15 @@
 
 Information about a token is spread over charts, explorers and promotion, and it is hard to tell a checked fact from a claim. Fluv turns a Robinhood Chain token address into one evidence report: market, contract, holders and risk indicators, where every line carries its source and the time it was read, and everything that could not be read is listed as not available. Plain code reads the chain and public APIs; an optional language model may only reword the summary.
 
-Follow the evidence behind each token. AI research tools.
+Follow the evidence behind each token. Token research tools.
 
 ## Read this before anything else
 
 This repository is the working code behind https://fluv.xyz.
 
-- **What runs today.** Reports for any ERC-20 address on Robinhood Chain (no wallet, no account), a feed of tokens checked on the site, a read-only report API, per-line Merkle proofs, and anchoring a report's digest on chain from your own wallet once the ledger is deployed.
+- **What runs today.** Reports for any ERC-20 address on Robinhood Chain (no wallet, no account), a feed of tokens checked on the site, a read-only report API, per-line Merkle proofs, and anchoring a report's digest on chain from your own wallet.
 - **What reads live data.** Every chain read of a report is pinned to one block: code, the three EIP-1967 slots, Chainlink ETH/USD and one `FluvLens.inspect` call (names, supply, owner/admin/paused probes, balances of named addresses). Market lines come from the DexScreener and GeckoTerminal public APIs; holder lists and verified-source status from Robinhood Chain's Blockscout API when it answers.
-- **The contracts.** `FluvLens` (read-only lens) and `FluvReportLedger` (report digests, versions, retractions, `verifyLine`) are not deployed yet. Until the lens is deployed, the site runs the same compiled lens code inside `eth_call` with a state override, and every report says which mode ran.
+- **The contracts.** `FluvLens` (read-only lens) and `FluvReportLedger` (report digests, versions, retractions, `verifyLine`) are deployed on Robinhood Chain (28 Nov 2026), verified on Blockscout, and match this repository's build byte for byte (`verify-deployment` prints MATCH). Every report says whether the deployed lens ran.
 - **Planned, not built.** Change monitoring and alerts, batch checks, higher API quota, buy/sell simulation. Token features are Concepts.
 - **What nothing here claims.** A report is evidence, not a verdict: there is no "safe" label, an indicator that did not fire is not a promise, and nothing here is advice. No promised value for $FLUV.
 
@@ -48,7 +48,7 @@ forge test --match-contract Fork --fork-url https://rpc.mainnet.chain.robinhood.
 
 ### What was checked for this snapshot
 
-28 Nov 2026 (UTC), Node.js 25, forge 1.5.1: typecheck exit 0; `npm test` 40 pass / 0 fail (report rules, selector scan, Merkle parity with Solidity, model guard rails including a hostile token name, relay, rate limits, deployment checks); `next build` 25 routes; `forge test` 41 passed (FluvLens unit + hostile tokens + fuzz, FluvReportLedger unit + fuzz, 5 invariants) and 4 fork tests on a Robinhood Chain fork. An end-to-end run on an anvil fork with chain id 4663 (both contracts deployed, injected test wallets) passed 9 of 9 browser steps, and `verify-deployment` printed MATCH for the true deployment and MISMATCH for swapped addresses.
+28 Nov 2026 (UTC), Node.js 25, forge 1.5.1: typecheck exit 0; `npm test` 40 pass / 0 fail (report rules, selector scan, Merkle parity with Solidity, model guard rails including a hostile token name, relay, rate limits, deployment checks); `next build` 24 routes; `forge test` 41 passed (FluvLens unit + hostile tokens + fuzz, FluvReportLedger unit + fuzz, 5 invariants) and 4 fork tests on a Robinhood Chain fork. An end-to-end run on an anvil fork with chain id 4663 (both contracts deployed, injected test wallets) passed 9 of 9 browser steps, and `verify-deployment` printed MATCH for the true deployment and MISMATCH for swapped addresses. On Robinhood Chain itself (28 Nov 2026) both deployment receipts have status 1, `verify-deployment` printed MATCH for the two addresses above, and Blockscout verified both sources.
 
 ## Look at the site
 
@@ -62,17 +62,19 @@ Open http://localhost:7040. Reports, the feed and the API work with no configura
 
 ## Contracts
 
-| Contract | Address | Explorer |
-|---|---|---|
-| FluvLens | not deployed yet | — |
-| FluvReportLedger | not deployed yet | — |
+| Contract | Address | Deploy block | Creation tx |
+|---|---|---|---|
+| FluvLens | [`0x3e9313f76e9a96e96a881a6dab49282c03e0046b`](https://robinhoodchain.blockscout.com/address/0x3e9313f76e9a96e96a881a6dab49282c03e0046b?tab=contract) | 124766455 | [`0xbc497bb6…`](https://robinhoodchain.blockscout.com/tx/0xbc497bb63b23afcee360aa4b6afb323cd7724cbed106c62186813045434368c9) |
+| FluvReportLedger | [`0x72be642fd580e597f57f31eb92b7274e3bc5076b`](https://robinhoodchain.blockscout.com/address/0x72be642fd580e597f57f31eb92b7274e3bc5076b?tab=contract) | 124766537 | [`0x0cd0a380…`](https://robinhoodchain.blockscout.com/tx/0x0cd0a380fe2a87eec5279c39ea45dff85fa4849d1daeb698f798415bb64148f2) |
+
+Both were deployed from `0xc82c6a9d09d93d8dbc2b83a59612c0c41987780f` with no constructor arguments and are verified on Blockscout (solc 0.8.28, standard JSON input).
 
 `FluvLens` returns many facts about one token in a single `eth_call`; each probe is capped in gas and return size so a hostile token cannot break it. `FluvReportLedger` records report digests (token, data block, digest, sources root, schema), lets the author publish a newer version or retract one, and checks a single line against an anchored root with `verifyLine`. Neither contract has an owner, an admin, a fee or an upgrade path, and neither holds funds. An anchor proves that a report existed at a block; it does not prove that the report is right.
 
 ## Verify a deployment
 
 ```
-npm run verify-deployment -- --lens <address> --lens-tx <creation tx> --ledger <address> --ledger-tx <creation tx>
+npm run verify-deployment -- --lens 0x3e9313f76e9a96e96a881a6dab49282c03e0046b --lens-tx 0xbc497bb63b23afcee360aa4b6afb323cd7724cbed106c62186813045434368c9 --ledger 0x72be642fd580e597f57f31eb92b7274e3bc5076b --ledger-tx 0x0cd0a380fe2a87eec5279c39ea45dff85fa4849d1daeb698f798415bb64148f2
 ```
 
 The script compares the bytecode and creation input on Robinhood Chain with the build in this repository and prints MATCH or the first difference.
@@ -118,7 +120,7 @@ Import the repository into a Next.js host (framework preset Next.js, root `./`).
 | `KV_REST_API_URL`, `KV_REST_API_TOKEN` | Shared store for rate limits and the feed | Redis REST URL and token |
 | `STORE_KEY_PREFIX` | Key prefix in that store | default `fluv:` |
 
-After the deploy, check that `/` answers 200 and `/api/chain` and `/api/proof` return JSON. For contracts: no constructor arguments, any order; put the addresses and deploy blocks into `src/config/contracts.ts`, then run `npm run verify-deployment`.
+After the deploy, check that `/` answers 200 and `/api/chain` and `/api/proof` return JSON. For your own contracts: no constructor arguments, any order (for example `forge create`); put the addresses and deploy blocks into `src/config/contracts.ts`, then run `npm run verify-deployment` with your addresses.
 
 ## Contributing
 

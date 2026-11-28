@@ -35,7 +35,7 @@ export function pageMeta({
     description,
     alternates: { canonical: url },
     openGraph: { type, url, siteName: BRAND.name, title, description, locale: "en_US", images },
-    twitter: { card: "summary_large_image", site: BRAND.xHandle, creator: BRAND.xHandle, title, description, images: [{ url: `/twitter-image.jpg?v=${OG_V}`, alt: OG_ALT }] },
+    twitter: { card: "summary_large_image", ...(BRAND.hasX ? { site: BRAND.xHandle, creator: BRAND.xHandle } : {}), title, description, images: [{ url: `/twitter-image.jpg?v=${OG_V}`, alt: OG_ALT }] },
     robots: noindex ? { index: false, follow: true } : undefined,
   };
 }
@@ -72,7 +72,7 @@ export const siteLd = [
     url: BRAND.url,
     logo: `${BRAND.url}/icon.png`,
     // Only real profiles: the GitHub link joins once the public repository exists.
-    sameAs: [BRAND.x, ...(hasGithub ? [BRAND.github] : [])],
+    sameAs: [...(BRAND.hasX ? [BRAND.x] : []), ...(hasGithub ? [BRAND.github] : [])],
     description: BRAND.description,
   },
   {

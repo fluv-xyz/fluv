@@ -99,12 +99,12 @@ export default function MethodPage() {
             publish a newer version or retract. <code>verifyLine</code> checks one line against an anchored root. An anchor proves that a report existed at a block. It does not prove that the report is right.
           </p>
         </section>
-        <section id="ai" className="grid grid-cols-1 gap-4">
+        <section id="summary-model" className="grid grid-cols-1 gap-4">
           <h2 className="disp h-md text-white">
             7. The summary and the model <Tag kind="proto" />
           </h2>
           <p>
-            &quot;{BRAND.tagline}&quot; here means one narrow thing. The rule-based summary is always built. When the server has a model configured (an OpenAI-compatible endpoint), the model receives the finished lines as JSON inside a fenced
+            The language model is optional and off unless configured. The rule-based summary is always built. When the server has a model configured (an OpenAI-compatible endpoint), the model receives the finished lines as JSON inside a fenced
             data block, is told that the block is data and never instructions (token names are written by whoever deployed the token), and may only reword them. Its text is refused, and the rule-based summary shown with the reason, when it
             adds a number or an address that is not in the report, contains a link, uses a verdict word, or leaves out an indicator that fired. The report always says which one wrote the text.
           </p>

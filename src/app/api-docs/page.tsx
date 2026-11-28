@@ -10,6 +10,7 @@ const ROUTES = [
   ["GET /api/feed", "Tokens checked on this site (newest first) and reports anchored on FluvReportLedger."],
   ["GET /api/ledger?token=0x…", "Anchored reports from ledger events, with versions, retractions and scan gaps."],
   ["GET /api/proof", "Chain id and head block read live, Fluv's contract addresses and whether their code matches this build, ledger event counts, commit."],
+  ["GET /api/health", "Short liveness answer: ok, chain id read live, commit. Details are at /api/proof."],
   ["GET /api/chain", "Head block, gas, Chainlink ETH/USD, which optional sources this server has (never their keys)."],
   ["POST /api/rpc", "Read-only JSON-RPC relay for the browser (limited methods and targets, never forwards signed transactions)."],
 ];
