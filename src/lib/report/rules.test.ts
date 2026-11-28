@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { buildLines, clearReason, countLines, ruleSummary, sealReport, type Raw } from "./rules";
+import { buildLines, clearReason, countLines, notCheckedReason, ruleSummary, sealReport, type Raw } from "./rules";
 import { isWebUrl, looksLikeReport, matchAnchored } from "./anchorMatch";
 import { push4Set, foundSelectors } from "./selectors";
 
@@ -127,6 +127,29 @@ test("clear indicator rows state their firing condition as 'Fires when:', fired 
   for (const l of buildLines(r)) if (l.section === 4 && l.status === "clear") assert.match(l.reason ?? "", /^Fires when: /, l.id);
   assert.equal(clearReason("The oldest pool is young."), "Fires when: the oldest pool is young.");
   assert.equal(clearReason("EIP-1967 slot set."), "Fires when: EIP-1967 slot set.");
+});
+
+test("not-checked indicator rows say why first and never print the firing condition as a finding", () => {
+  // Only quote-side pools (the USDG case): R7 has no pool age to read.
+  const L = byId(raw({ market: { ok: true, readAt: 1, apiUrl: "https://x", pairs: [], quotePairs: 5 } }));
+  assert.equal(L["risk.R7"].status, "na");
+  assert.equal(L["risk.R7"].value, "Not checked");
+  assert.match(L["risk.R7"].reason!, /^Not checked: no pool has this token as its base side/);
+  assert.match(L["risk.R7"].reason!, /Fires when: the oldest pool is younger than 72 hours/);
+  // Market API down: the error is kept as detail, the condition is labelled.
+  const D = byId(raw({ market: { ok: false, readAt: 1, apiUrl: "https://x", error: "HTTP 429.", pairs: [], quotePairs: 0 } }));
+  assert.match(D["risk.R6"].reason!, /^Not checked: the market source did not answer\. HTTP 429\. Fires when: no pool at all, or less than /);
+  for (const r of [raw(), raw({ market: { ok: false, readAt: 1, apiUrl: "https://x", error: "HTTP 429.", pairs: [], quotePairs: 0 } }), raw({ market: { ok: true, readAt: 1, apiUrl: "https://x", pairs: [], quotePairs: 5 } })])
+    for (const l of buildLines(r)) if (l.section === 4 && l.status === "na") assert.match(l.reason ?? "", /^Not checked: .+\. (.+ )?Fires when: /, l.id);
+  assert.equal(notCheckedReason("The explorer did not answer", "Source not verified.", "Blockscout: HTTP 403"), "Not checked: the explorer did not answer. Blockscout: HTTP 403. Fires when: source not verified.");
+});
+
+test("reason text stays out of the digest: changing it does not change the seal", () => {
+  const lines = buildLines(raw({ market: { ok: true, readAt: 1, apiUrl: "https://x", pairs: [], quotePairs: 5 } }));
+  const a = sealReport({ token: T, chainId: 4663, block: 100 }, lines);
+  const b = sealReport({ token: T, chainId: 4663, block: 100 }, lines.map((l) => ({ ...l, reason: "other text" })));
+  assert.equal(a.digest, b.digest);
+  assert.equal(a.sourcesRoot, b.sourcesRoot);
 });
 
 test("an anchored record matches its report JSON and nothing else", () => {

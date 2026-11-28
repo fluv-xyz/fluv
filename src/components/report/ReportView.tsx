@@ -8,6 +8,7 @@ import { LEDGER_ABI } from "@/lib/abi";
 import { read } from "@/lib/client";
 import { useJson } from "@/lib/useJson";
 import type { LedgerView } from "@/lib/server/ledger";
+import { pickProvableAnchor } from "@/lib/report/anchorPick";
 import { leafOf, merkleProof, verifyProof, textHash } from "@/lib/report/merkle";
 import { SECTION_NAMES, type SectionId, type TokenReport } from "@/lib/report/types";
 import { LineRow, timeOf, StatusBadge } from "@/components/report/LineRow";
@@ -250,7 +251,7 @@ function LineVerify({ r, anchoredId }: { r: TokenReport; anchoredId?: number }) 
   const { data: led } = useJson<LedgerView>(!anchoredId && ledgerLive() ? `/api/ledger?token=${r.token}` : null, 0);
   const anchors = led?.reports ?? [];
   const same = anchors.find((a) => a.digest.toLowerCase() === r.digest.toLowerCase() && !a.retracted) ?? null;
-  const latest = anchors.find((a) => !a.supersededBy && !a.retracted) ?? null;
+  const { latest, provable } = pickProvableAnchor(anchors);
   const id = typed ?? (anchoredId ? String(anchoredId) : same ? String(same.id) : "");
   const leaves = useMemo(() => r.lines.map((l) => leafOf(l.section, l.id, l.value, l.source.url, l.checkedAt)), [r]);
   const l = r.lines[idx];
@@ -306,10 +307,24 @@ function LineVerify({ r, anchoredId }: { r: TokenReport; anchoredId?: number }) 
           <p className="text-[13px] text-[var(--muted)]" data-testid="line-anchored-latest">
             This page is a new read at block {r.block.toLocaleString("en-US")}, so its lines are not in any anchor yet. Latest anchored version for this token: #{latest.id} at block{" "}
             {latest.dataBlock.toLocaleString("en-US")}.{" "}
-            <Link href={`/ledger/${latest.id}`} className="underline">
-              Open #{latest.id} to verify its lines
-            </Link>
-            .
+            {provable && provable.id === latest.id ? (
+              <>
+                <Link href={`/ledger/${latest.id}`} className="underline">
+                  Open #{latest.id} to verify its lines
+                </Link>
+                .
+              </>
+            ) : provable ? (
+              <>
+                Its lines are not held by this site.{" "}
+                <Link href={`/ledger/${provable.id}`} className="underline">
+                  Open #{provable.id}
+                </Link>{" "}
+                (an earlier version, block {provable.dataBlock.toLocaleString("en-US")}) to verify lines of a held report.
+              </>
+            ) : (
+              <span data-testid="line-anchored-not-held">Anchored as #{latest.id}; its lines are not held by this site.</span>
+            )}
           </p>
         ) : (
           <p className="small">This token has no anchored report yet, so there is no id to verify against.</p>

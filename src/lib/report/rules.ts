@@ -143,6 +143,14 @@ export function clearReason(condition: string) {
   return `Fires when: ${c}`;
 }
 
+/** Reason text of an indicator that could not be checked: why not, then its firing condition, so the condition is not read as a finding. */
+export function notCheckedReason(why: string, condition: string, detail?: string) {
+  const w = why.trim().replace(/[.:]+$/, "");
+  const lead = /^[A-Z][a-z]/.test(w) ? w[0].toLowerCase() + w.slice(1) : w;
+  const d = detail?.trim() ? ` ${detail.trim().replace(/([^.])$/, "$1.")}` : "";
+  return `Not checked: ${lead}.${d} ${clearReason(condition)}`;
+}
+
 export function buildLines(r: Raw): Line[] {
   const L: Line[] = [];
   const t = r.rpcAt;
@@ -287,13 +295,16 @@ export function buildLines(r: Raw): Line[] {
 
   // ---------------------------------------------------------------- risk indicators
   // `reason` states when the indicator fires. A clear row shows it as "Fires when: …", so the condition is not read as a finding.
-  const R = (id: string, label: string, fired: boolean | null, value: string, reason: string, source: Line["source"], at: number, weak = false) =>
-    push(4, `risk.${id}`, label, fired === null ? "Not checked" : value, fired === null ? "na" : fired ? (weak ? "note" : "flag") : "clear", source, at, { reason: fired === false ? clearReason(reason) : reason });
+  // A row that could not be checked (fired === null) says why (`naWhy`) before its condition: "Not checked: … Fires when: …".
+  const R = (id: string, label: string, fired: boolean | null, value: string, reason: string, source: Line["source"], at: number, weak = false, naWhy = "the data this indicator needs was not available", naDetail?: string) =>
+    push(4, `risk.${id}`, label, fired === null ? "Not checked" : value, fired === null ? "na" : fired ? (weak ? "note" : "flag") : "clear", source, at, {
+      reason: fired === null ? notCheckedReason(naWhy, reason, naDetail) : fired === false ? clearReason(reason) : reason,
+    });
   const md = f ? true : null;
-  R("R1", "An owner or admin address is set", md && Boolean((owner && owner !== ZERO) || adminFn), owner && owner !== ZERO ? `Owner ${owner}` : adminFn ? `Admin ${adminFn}` : "None found", "owner()/getOwner()/admin() answered with a non-zero address. That address may hold the powers listed below.", SRC.lens(r.lensMode), t, true);
+  R("R1", "An owner or admin address is set", md && Boolean((owner && owner !== ZERO) || adminFn), owner && owner !== ZERO ? `Owner ${owner}` : adminFn ? `Admin ${adminFn}` : "None found", "owner()/getOwner()/admin() answered with a non-zero address. That address may hold the powers listed below.", SRC.lens(r.lensMode), t, true, "the token reads did not answer");
   R("R2", "Code can be upgraded", Boolean(impl || beacon), impl ? "EIP-1967 implementation set" : beacon ? "EIP-1967 beacon set" : "No proxy slot", "A proxy slot is set, so the logic can change after this report without the address changing.", SRC.rpc("eth_getStorageAt"), t);
   R("R3", "Mint function present", caps.includes("mint"), caps.includes("mint") ? "Yes (bytecode)" : "Not found", "A mint function is present: someone could create new supply. The scan does not show who may call it.", SRC.rpc("eth_getCode"), t);
-  R("R4", "Transfers can be paused or blocked", f ? caps.includes("pause") || caps.includes("blocklist") || boolOf(f.paused) !== null : null, [caps.includes("pause") || (f && boolOf(f.paused) !== null) ? "pause" : null, caps.includes("blocklist") ? "blocklist" : null].filter(Boolean).join(" + ") || "Not found", "Pause or blocklist functions (or a paused() read) are present: a privileged address could stop transfers for everyone or for chosen addresses.", SRC.rpc("eth_getCode"), t, true);
+  R("R4", "Transfers can be paused or blocked", f ? caps.includes("pause") || caps.includes("blocklist") || boolOf(f.paused) !== null : null, [caps.includes("pause") || (f && boolOf(f.paused) !== null) ? "pause" : null, caps.includes("blocklist") ? "blocklist" : null].filter(Boolean).join(" + ") || "Not found", "Pause or blocklist functions (or a paused() read) are present: a privileged address could stop transfers for everyone or for chosen addresses.", SRC.rpc("eth_getCode"), t, true, "the token reads did not answer");
   R("R5", "Fees or limits can be changed", caps.includes("fees") || caps.includes("limits") || caps.includes("trading-switch"), caps.filter((c) => c === "fees" || c === "limits" || c === "trading-switch").map((c) => CAP_TEXT[c]).join(", ") || "Not found", "Functions that set taxes, max transaction/wallet sizes or a trading switch were found.", SRC.rpc("eth_getCode"), t);
   if (r.market.ok) {
     const liq = pairs.reduce((s, p) => s + (p.liquidityUsd ?? 0), 0);
@@ -301,15 +312,16 @@ export function buildLines(r: Raw): Line[] {
       R("R6", "Thin or no liquidity", true, `Only quote-side pools (${r.market.quotePairs})`, "It appears only as the quote side of other tokens' pools (as a stablecoin or ETH usually does), so its own liquidity is not measured here.", mSrc, r.market.readAt, true);
     else R("R6", "Thin or no liquidity", pairs.length === 0 || liq < THRESHOLDS.thinLiquidityUsd, pairs.length === 0 ? "No pool found" : usd(liq), `No pool at all, or less than ${usd(THRESHOLDS.thinLiquidityUsd)} across its pools: a small trade moves the price a lot.`, mSrc, r.market.readAt);
     const oldest = pairs.map((p) => p.createdAt).filter((x): x is number => x != null).sort((a, b) => a - b)[0] ?? null;
-    R("R7", "New market", oldest ? (r.market.readAt * 1000 - oldest) / 3_600_000 < THRESHOLDS.newPoolHours : null, oldest ? ageText((r.market.readAt * 1000 - oldest) / 3_600_000) : "—", `The oldest pool is younger than ${THRESHOLDS.newPoolHours} hours: there is little history to look at.`, mSrc, r.market.readAt, true);
+    R("R7", "New market", oldest ? (r.market.readAt * 1000 - oldest) / 3_600_000 < THRESHOLDS.newPoolHours : null, oldest ? ageText((r.market.readAt * 1000 - oldest) / 3_600_000) : "—", `The oldest pool is younger than ${THRESHOLDS.newPoolHours} hours: there is little history to look at.`, mSrc, r.market.readAt, true, pairs.length === 0 ? "no pool has this token as its base side, so there is no pool age to read" : "the market source gave no creation time for its pools");
   } else {
-    R("R6", "Thin or no liquidity", null, "", r.market.error ?? "Market API not available.", mSrc, r.market.readAt);
-    R("R7", "New market", null, "", r.market.error ?? "Market API not available.", mSrc, r.market.readAt);
+    const why = "the market source did not answer";
+    R("R6", "Thin or no liquidity", null, "", `No pool at all, or less than ${usd(THRESHOLDS.thinLiquidityUsd)} across its pools: a small trade moves the price a lot.`, mSrc, r.market.readAt, false, why, r.market.error);
+    R("R7", "New market", null, "", `The oldest pool is younger than ${THRESHOLDS.newPoolHours} hours: there is little history to look at.`, mSrc, r.market.readAt, true, why, r.market.error);
   }
-  R("R8", "Owner holds a large share", ownerShare === null ? (owner && owner !== ZERO ? null : false) : ownerShare > THRESHOLDS.ownerShare, ownerShare != null ? pct(ownerShare) : "No owner wallet", `The owner() address holds more than ${pct(THRESHOLDS.ownerShare)} of supply.`, SRC.lens(r.lensMode), t);
-  R("R9", "Supply concentrated in a few wallets", r.explorer.ok ? (topShare === null ? null : topShare > THRESHOLDS.topTenShare) : null, topShare != null ? pct(topShare) : "", r.explorer.ok ? `The top 10 holders (pools and burn excluded) hold more than ${pct(THRESHOLDS.topTenShare)}.` : r.explorer.reason ?? "Explorer not available.", { label: r.explorer.label, url: explorerToken(r.token) }, r.explorer.readAt);
-  R("R10", "Token reads missing or odd", f ? !f.symbol || f.decimals == null || supply == null || supply === 0n : null, f ? [!f.symbol && "no symbol", f.decimals == null && "no decimals", supply == null && "no totalSupply", supply === 0n && "zero supply"].filter(Boolean).join(", ") || "All present" : "", "Standard ERC-20 reads failed or the supply is zero: wallets and pools may not handle it.", SRC.lens(r.lensMode), t);
-  R("R11", "Source code not verified", r.explorer.ok ? r.explorer.verified === false : null, r.explorer.verified === false ? "Not verified" : "Verified", r.explorer.ok ? "The explorer reports the source as not verified: nobody can read what the code does without decompiling it." : r.explorer.reason ?? "Explorer not available.", { label: r.explorer.label, url: explorerAddress(r.token) }, r.explorer.readAt, true);
+  R("R8", "Owner holds a large share", ownerShare === null ? (owner && owner !== ZERO ? null : false) : ownerShare > THRESHOLDS.ownerShare, ownerShare != null ? pct(ownerShare) : "No owner wallet", `The owner() address holds more than ${pct(THRESHOLDS.ownerShare)} of supply.`, SRC.lens(r.lensMode), t, false, "the owner's balance or the total supply could not be read");
+  R("R9", "Supply concentrated in a few wallets", r.explorer.ok ? (topShare === null ? null : topShare > THRESHOLDS.topTenShare) : null, topShare != null ? pct(topShare) : "", `The top 10 holders (pools and burn excluded) hold more than ${pct(THRESHOLDS.topTenShare)}.`, { label: r.explorer.label, url: explorerToken(r.token) }, r.explorer.readAt, false, r.explorer.ok ? "the share of the top holders could not be computed" : "the explorer did not answer", r.explorer.ok ? undefined : r.explorer.reason);
+  R("R10", "Token reads missing or odd", f ? !f.symbol || f.decimals == null || supply == null || supply === 0n : null, f ? [!f.symbol && "no symbol", f.decimals == null && "no decimals", supply == null && "no totalSupply", supply === 0n && "zero supply"].filter(Boolean).join(", ") || "All present" : "", "Standard ERC-20 reads failed or the supply is zero: wallets and pools may not handle it.", SRC.lens(r.lensMode), t, false, "the token reads did not answer");
+  R("R11", "Source code not verified", r.explorer.ok ? r.explorer.verified === false : null, r.explorer.verified === false ? "Not verified" : "Verified", "The explorer reports the source as not verified: nobody can read what the code does without decompiling it.", { label: r.explorer.label, url: explorerAddress(r.token) }, r.explorer.readAt, true, "the explorer did not answer", r.explorer.reason);
   if (r.stock.vetted && r.stock.codehashMatch && r.stock.beaconMatch)
     push(4, "risk.R12", "Issuer controls (stock token design)", "Issuer can block, burn and pause", "note", SRC.rpc("eth_getCode"), t, { reason: "Robinhood stock tokens are built so the issuer can block or burn any address and pause transfers. That is their design, not a sign of fraud." });
   return L;
