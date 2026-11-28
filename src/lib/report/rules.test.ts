@@ -1,0 +1,114 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { buildLines, countLines, ruleSummary, sealReport, type Raw } from "./rules";
+import { push4Set, foundSelectors } from "./selectors";
+
+const word = (n: bigint | number) => `0x${BigInt(n).toString(16).padStart(64, "0")}`;
+const addrWord = (a: string) => `0x${a.slice(2).padStart(64, "0")}`;
+const NO = { ok: false, data: "0x" };
+const T = "0x1111111111111111111111111111111111111111";
+const OWNER = "0x2222222222222222222222222222222222222222";
+
+function raw(over: Partial<Raw> = {}): Raw {
+  return {
+    token: T,
+    chainId: 4663,
+    block: 100,
+    blockTime: 1_790_000_000,
+    rpcAt: 1_790_000_010,
+    lensMode: "override",
+    lens: {
+      codeSize: 3000,
+      codeHash: `0x${"aa".repeat(32)}`,
+      name: "Test",
+      symbol: "TST",
+      decimals: 18,
+      totalSupply: 1000n * 10n ** 18n,
+      owner: { ok: true, data: addrWord(OWNER) },
+      getOwner: NO,
+      admin: NO,
+      paused: { ok: true, data: word(0) },
+      implementation: NO,
+      ownerBalance: 100n * 10n ** 18n,
+      ownerCodeSize: 0,
+      blockNumber: 100,
+    },
+    holdings: [{ holder: T, label: "self", ok: true, balance: 0n, codeSize: 3000 }],
+    slots: { impl: word(0), admin: word(0), beacon: word(0) },
+    code: "0x6340c10f1914", // PUSH4 mint(address,uint256)
+    implCode: null,
+    stock: { vetted: false, codehashMatch: false, beaconMatch: false, listedSymbol: null },
+    ethUsd: { price: 1700, updatedAt: 1_790_000_000, feed: "0x78f3556b67e17df817d51ef5a990cdaf09e8d3a9" },
+    market: { ok: true, readAt: 1_790_000_005, apiUrl: "https://api.dexscreener.com/x", pairs: [], quotePairs: 0 },
+    gecko: { ok: false, readAt: 1_790_000_005, url: "https://api.geckoterminal.com/x", error: "HTTP 500.", pools: null, topReserveUsd: null },
+    explorer: { ok: false, readAt: 1_790_000_005, label: "Blockscout API", reason: "bot challenge", holdersCount: null, top: [], verified: null, creator: null, creationTx: null },
+    readLog: [],
+    ...over,
+  };
+}
+const byId = (r: Raw) => Object.fromEntries(buildLines(r).map((l) => [l.id, l]));
+
+test("address without code: one flag, nothing else checked", () => {
+  const lines = buildLines(raw({ code: "0x", lens: null }));
+  assert.deepEqual(lines.map((l) => l.id), ["contract.code", "risk.R0"]);
+  assert.match(ruleSummary(null, null, lines).text, /not a token contract/);
+});
+
+test("owner wallet with 10% fires R8; mint selector fires R3; no pool fires R6", () => {
+  const L = byId(raw());
+  assert.equal(L["risk.R8"].status, "flag");
+  assert.equal(L["risk.R3"].status, "flag");
+  assert.equal(L["risk.R6"].status, "flag");
+  assert.equal(L["risk.R1"].status, "note");
+  assert.equal(L["risk.R9"].status, "na");
+  assert.equal(L["holders.top10"].status, "na");
+});
+
+test("only quote-side pools is a note, not a flag", () => {
+  const L = byId(raw({ market: { ok: true, readAt: 1, apiUrl: "https://x", pairs: [], quotePairs: 5 } }));
+  assert.equal(L["risk.R6"].status, "note");
+  assert.equal(L["market.pools"].status, "ok");
+});
+
+test("market API down: market indicators are not checked, never clear", () => {
+  const L = byId(raw({ market: { ok: false, readAt: 1, apiUrl: "https://x", error: "HTTP 429.", pairs: [], quotePairs: 0 } }));
+  assert.equal(L["risk.R6"].status, "na");
+  assert.equal(L["risk.R7"].status, "na");
+});
+
+test("proven stock token adds the issuer-controls note; partial match does not", () => {
+  const full = byId(raw({ stock: { vetted: true, codehashMatch: true, beaconMatch: true, listedSymbol: "NVDA" }, slots: { impl: word(0), admin: word(0), beacon: addrWord("0xe10b6f6b275de231345c20d14ab812db62151b00") } }));
+  assert.equal(full["risk.R12"].status, "note");
+  assert.equal(full["risk.R2"].status, "flag");
+  const part = byId(raw({ stock: { vetted: false, codehashMatch: true, beaconMatch: true, listedSymbol: null } }));
+  assert.equal(part["risk.R12"], undefined);
+  assert.equal(part["identity.stockToken"].status, "note");
+});
+
+test("dirty owner word is not treated as an address", () => {
+  const r = raw();
+  r.lens!.owner = { ok: true, data: `0x${"ff".repeat(32)}` };
+  const L = byId(r);
+  assert.equal(L["contract.owner"].value, "Answer is not an address");
+  assert.equal(L["risk.R1"].status, "clear");
+});
+
+test("digest and root are stable and change when any shown value changes", () => {
+  const a = buildLines(raw());
+  const s1 = sealReport({ token: T, chainId: 4663, block: 100 }, a);
+  const s2 = sealReport({ token: T, chainId: 4663, block: 100 }, buildLines(raw()));
+  assert.equal(s1.digest, s2.digest);
+  const b = a.map((l) => (l.id === "identity.symbol" ? { ...l, value: "TSX" } : l));
+  const s3 = sealReport({ token: T, chainId: 4663, block: 100 }, b);
+  assert.notEqual(s1.digest, s3.digest);
+  assert.notEqual(s1.sourcesRoot, s3.sourcesRoot);
+  assert.equal(countLines(a).flag >= 3, true);
+});
+
+test("selector scan skips PUSH data and finds real PUSH4 constants", () => {
+  // PUSH32 whose data contains 63 40c10f19 must not count; a real PUSH4 must.
+  const hidden = `0x7f${"63" + "40c10f19" + "00".repeat(27)}`;
+  assert.equal(push4Set(hidden).has("40c10f19"), false);
+  assert.deepEqual(foundSelectors("0x638456cb5900").map((s) => s.cap), ["pause"]);
+  assert.deepEqual(foundSelectors(null), []);
+});
